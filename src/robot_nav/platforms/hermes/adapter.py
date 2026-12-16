@@ -258,20 +258,23 @@ class HermesAdapter:
             )
         return replace(frame, acquisition_timings=tuple(timings))
 
-    def _read_laser_snapshot(self) -> LaserSnapshot:
-        """地图和近期命中来自同次发布。启动前移也要等到有可对照的激光快照。"""
+    def _read_laser_snapshot(self, after_s: Optional[float] = None) -> LaserSnapshot:
+        """正常取最新快照。停稳复核时等待指定单调时刻后收到的激光，避免复用触发帧。"""
+        max_age_s = self.config.request_timeout_s + self.config.motion_frame_interval_s
         with self._map_condition:
-            self._map_condition.wait_for(lambda: (
-                self._latest_laser is not None or self._continuous_frame_error is not None
-                or self._continuous_frame_stop.is_set()
-            ))
+            ready = self._map_condition.wait_for(
+                lambda: (
+                    self._continuous_frame_error is not None or self._continuous_frame_stop.is_set()
+                    or (self._latest_laser is not None
+                        and (after_s is None or self._latest_laser.received_s > after_s))
+                ),
+                timeout=max_age_s if after_s is not None else None,
+            )
             self._raise_continuous_frame_error()
             laser = self._latest_laser
-            if laser is None or self._continuous_frame_stop.is_set():
+            if self._continuous_frame_stop.is_set():
                 raise RuntimeError("Hermes 数据采集已关闭")
-            if time.monotonic() - laser.received_s > (
-                self.config.request_timeout_s + self.config.motion_frame_interval_s
-            ):
+            if not ready or laser is None or time.monotonic() - laser.received_s > max_age_s:
                 raise RuntimeError("Hermes 地图更新超时")
             return laser
 
@@ -404,7 +407,7 @@ class HermesAdapter:
         with self._frame_build_lock:
             return self._walls.first_artificial_wall_crossing(path_world_xy)
 
-    def _add_wall(self, wall_at: Pose2D, stopped_pose: Pose2D, laser_map: ObstacleMap) -> int:
+    def _add_wall(self, wall_at: Pose2D, stopped_pose: Pose2D, laser_map: ObstacleMap) -> Optional[int]:
         """使用停止后复核过的激光快照，叠加已有墙再写入本次横墙。"""
         with self._frame_build_lock:
             return self._walls.add_permanent_wall(

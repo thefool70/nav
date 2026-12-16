@@ -56,8 +56,8 @@ class HermesMotionExecutor:
         self, config: HermesConfig, client: HermesRestClient, *,
         check_frame_error: Callable[[], None],
         first_wall_crossing: Callable[[Tuple[WorldPoint, ...]], Optional[WorldPoint]],
-        read_laser: Callable[[], LaserSnapshot],
-        add_wall: Callable[[Pose2D, Pose2D, ObstacleMap], int],
+        read_laser: Callable[[Optional[float]], LaserSnapshot],
+        add_wall: Callable[[Pose2D, Pose2D, ObstacleMap], Optional[int]],
         report_progress: Callable[[str], None],
         on_motion_plan: Optional[MotionPlanCallback],
     ) -> None:
@@ -85,7 +85,7 @@ class HermesMotionExecutor:
         """每次只下发一次平移，受阻后由搜索核心决定下一步。"""
         x_m, y_m = target_world_xy
         # 选点快照可能早于下发。新增障碍只对照此刻的激光图，已有人工墙单独检查。
-        initial_map = self._read_laser().obstacle_map
+        initial_map = self._read_laser(None).obstacle_map
         self._execute_monitored_action(
             self._move_to_action, {"target": {"x": x_m, "y": y_m, "z": 0.0}},
             move=TranslationMonitor(target_world_xy, known_space_map, initial_map, time.monotonic()),
@@ -268,7 +268,7 @@ class HermesMotionExecutor:
             blockage_detail = f", window={duration_s:.2f}s, translation={displacement_m:.3f}m"
             if (state.arrival_since_s is None and duration_s >= window_s
                     and displacement_m < self.config.blocked_pose_radius_m):
-                laser = self._read_laser()
+                laser = self._read_laser(None)
                 if move.new_obstacle(pose, laser, time.monotonic()) is not None:
                     raise _NewObstacleError(
                         f"Hermes Action {action_id} 在 {duration_s:.2f}s 内净位移仅 {displacement_m:.3f} m，"
@@ -402,9 +402,11 @@ class HermesMotionExecutor:
 
     def _commit_wall(self, move: TranslationMonitor) -> None:
         """超限路线直接封入口。停滞时按停止后的位姿复核车头前方，再确定墙朝向。"""
-        stopped_pose = self._client.get_pose()
-        laser = self._read_laser()
         wall_at = move.unknown_entry
+        # 只有新增障碍要等终态后的新快照。路径超限的证据已在取消前确定。
+        after_s = time.monotonic() if wall_at is None else None
+        stopped_pose = self._client.get_pose()
+        laser = self._read_laser(after_s)
         if wall_at is not None:
             reason = "路径未知长度超限"
         else:
@@ -420,6 +422,9 @@ class HermesMotionExecutor:
                 raise MotionStalledError(reason)
             reason = "平移停滞且车头前方有新增激光障碍"
         count = self._add_wall(wall_at, stopped_pose, laser.obstacle_map)
+        if count is None:
+            self._report_action_progress(f"{reason}，Action 已终止，保留车身净空后墙中心在图外，跳过建墙。")
+            return  # 由调用方继续上报原始受阻或未知超限反馈。
         self._report_action_progress(
             f"{reason}，Action 已终止；"
             f"停止位置=({stopped_pose.x_m:.3f}, {stopped_pose.y_m:.3f})，"

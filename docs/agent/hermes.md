@@ -118,13 +118,13 @@ cd /home/hri/data_publisher
 - `pipeline/navigation_loop.py::_send` 按 `ActionConstraint.REQUIRE_KNOWN_PATH` 传递决策地图和 `reference_pose=frame.pose`。`HermesAdapter._send_relative_pose` 用参考位姿还原世界目标与 yaw，最新位姿用于判断剩余位移。对照 `cycle_decision.result.command.target_world_xy`、`hermes_action.message` 中的 `target` 和 `final_pose`。启动前移、扫描转向走普通接口。
 - `motion_executor.py::_monitor_action` 在非终态轮询中先查采集错误，再读取位姿。平移时依次检查剩余路径、稳定到位和停滞。进度输出节流不影响检查。空路径继续轮询，读取异常走取消流程。路径在 Action 创建后才可用，取消前可能已经移动。
 - `_check_known_space_path` 将当前位置接在底盘返回路径前，先查人工墙净空，再对受约束动作调用 `interfaces/geometry.py::measure_unknown_path_length`。只按选点快照，`None` 和地图外都算未知。每次轮询重新累加所有未知段，超过 `max_unknown_path_m + 1e-9` 才拒绝，默认上限 1.5 m。
-- `grid_intervals` 按格边交点切分路径。沿边时任一侧未知就计一次，仅触格角无长度。墙穿越检查用同一切分规则和初始格网索引，包含负行列号。路径碰到已有墙时取消并报告 `MotionBlockedError`，不新增墙。
+- `grid_intervals` 按格边交点切分路径。沿边时任一侧未知就计一次，仅触格角无长度。忽略不超过 1e-10 格的浮点伪区间，避免误选首个未知入口。墙穿越检查用同一切分规则和初始格网索引，包含负行列号。路径碰到已有墙时取消并报告 `MotionBlockedError`，不新增墙。
 
 ## 人工墙的状态与日志
 
 - `motion_executor.py::move_to` 为每次平移创建一个 `motion_blockage.py::TranslationMonitor`。选点快照供未知路径检查，下发前的原始激光快照供新增障碍对照。记录首次有长度的路径，后续绕行不改写它。
 - `_monitor_action` 用 REST 位姿和本机单调时间算滑窗首尾净平移。保留窗口起点或此前最近的样本。默认满 3 s 且小于 0.25 m 才查激光，转角不影响净平移。已进入到位保持时优先交接。
-- `laser_map.py::HermesLaserMap` 在同一份占用历史上记录命中接收时刻，按格清除扫空和超过 3 s 的记录。快照用世界格心对齐扩图前后的同一位置。只取下发后、最近 3 s 内命中且下发时为自由的格子。原先未知、图外和已占用的格子都排除。
+- `laser_map.py::HermesLaserMap` 在同一份占用历史上记录命中接收时刻，按格清除扫空和超过 3 s 的记录。快照用世界格心对齐扩图前后的同一位置。只取相机水平视场内写入、下发后最近 3 s 内命中且下发时为自由的格子。原先未知、图外和已占用的格子都排除。
 - `TranslationMonitor.new_obstacle` 用 `world_point_to_robot` 把近期命中格心转到当前底盘坐标系。只取 `0 < forward_m <= 0.5` 且 `abs(left_m) <= clearance_m`（0.36 m）的新增命中，按距车身中心的直线距离取最近点。无须规划路径，偏离原路仍检测。查 `hermes_action.message` 的 `window`、`translation` 和 `robot_front=clear_of_new_hits`。
 
 | 条件 | 取消与反馈 |
@@ -134,9 +134,11 @@ cd /home/hri/data_publisher
 | 未知路径超限 | 直接取消，确认终态后按超限规划的 `first_unknown_entry` 建墙，保留 `MotionPathUnknownError` |
 | 取消或终态确认失败 | 中止运行，不写墙 |
 
+仅新增障碍复核时，`_read_laser_snapshot(after_s)` 要求激光接收时刻晚于终态确认后的本机单调时刻。等待上限为 `request_timeout_s + motion_frame_interval_s`，超时或采集故障会中止运行，不建墙。新快照仍按最近 3 s 的未扫空命中判断，不能据此推断该格在停车后再次命中。
+
 `TranslationMonitor.wall_at_obstacle` 用停稳后选中的命中格心作参考点，只从最近的原路径段取墙法向，法向指向障碍一侧。未知超限时使用入口位置和该段行进方向。
 `_commit_wall` 记录停止位置、建墙参考点、墙法向和新增格数。`adapter.py::_add_wall` 在组帧锁内叠加已有墙并写入。
-`VirtualWalls.add_permanent_wall` 从参考点沿法向后退 0.15 m，沿法向至少与停稳车身中心相隔 0.60 m，并满足车身净空加两格的下限。沿横向按半格采样，遇未知、占用或图外停止延伸。墙中心在图外或膨胀后覆盖机器人会报错。
+`VirtualWalls.add_permanent_wall` 从参考点沿法向后退 0.15 m，沿法向至少与停稳车身中心相隔 0.60 m，并满足车身净空加两格的下限。沿横向按半格采样，遇未知、占用或图外停止延伸。中心在图外时返回 `None`，记录跳过原因并保留原动作反馈。已在图内但膨胀后覆盖机器人则报错中止。
 同一格网内扩图只换算墙的行列号，激光不能擦除人工墙。`VirtualWalls.apply` 在地图系、分辨率或原点朝向变化时清空墙和净空记录。
 
 ## 执行与退出定位

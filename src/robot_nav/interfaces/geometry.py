@@ -16,6 +16,7 @@ from robot_nav.interfaces.types import (
 
 Cell = Tuple[int, int]
 WorldPoint = Tuple[float, float]
+_GRID_TOLERANCE = 1e-10  # 单位为格，格边判定和格角交点去重共用。
 
 
 @dataclass(frozen=True)
@@ -234,7 +235,11 @@ def grid_intervals(
                 cuts.add(t)
     times = sorted(cuts)
     dx, dy = end[0] - start[0], end[1] - start[1]
+    length_cells = math.hypot(dx, dy)
     for t0, t1 in zip(times, times[1:]):
+        # 穿过格角时 x、y 切点可能仅差浮点尾数，不能把伪区间当作未知区入口。
+        if (t1 - t0) * length_cells <= _GRID_TOLERANCE:
+            continue
         middle = (t0 + t1) * 0.5
         rows = _touching_axis_cells(start[1] + dy * middle)
         cols = _touching_axis_cells(start[0] + dx * middle)
@@ -244,7 +249,7 @@ def grid_intervals(
 def _touching_axis_cells(coordinate: float) -> Tuple[int, ...]:
     """坐标落在格边时返回两侧格号，否则只返回所在格号。"""
     boundary = round(coordinate)
-    if math.isclose(coordinate, boundary, rel_tol=0.0, abs_tol=1e-10):
+    if math.isclose(coordinate, boundary, rel_tol=0.0, abs_tol=_GRID_TOLERANCE):
         return boundary - 1, boundary
     return (math.floor(coordinate),)
 

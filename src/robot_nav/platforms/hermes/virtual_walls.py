@@ -64,8 +64,8 @@ class VirtualWalls:
         obstacle_map: ObstacleMap,
         wall_at: Pose2D,
         robot_pose: Pose2D,
-    ) -> int:
-        """沿路径切线向后退 0.15 m，垂直于该段路径建墙。返回新增的原始占用格数。"""
+    ) -> Optional[int]:
+        """垂直于路径建墙。返回新增格数，保留净空后墙中心在图外时返回 None。"""
         if (self._frame_id != obstacle_map.frame_id or self._resolution_m != obstacle_map.resolution_m
                 or self._anchor.yaw_rad != obstacle_map.origin.yaw_rad):
             raise RuntimeError("停稳后格网已改变，无法按原坐标写入人工墙")
@@ -79,14 +79,12 @@ class VirtualWalls:
         center_world_xy = (wall_at.x_m + shift * forward[0], wall_at.y_m + shift * forward[1])
         center_cell = world_to_nearest_grid_cell(center_world_xy, obstacle_map)
         if not _cell_in_map(center_cell, obstacle_map):
-            raise ValueError("人工墙中心落在当前地图外")
+            return None
 
         wall_cells = {center_cell}
         left_heading = forward_heading_rad + math.pi / 2.0
-        maximum_steps = 2 * max(
-            len(obstacle_map.occupancy),
-            len(obstacle_map.occupancy[0]),
-        )
+        # 靠近角落的斜墙可能长于地图的任意一条边。
+        maximum_steps = math.ceil(2 * math.hypot(len(obstacle_map.occupancy), len(obstacle_map.occupancy[0])))
         # 半格采样避免斜墙在栅格上留下可通行缝隙；遇到已有墙或未知边界即闭合。
         step_m = obstacle_map.resolution_m * 0.5
         for sign in (-1.0, 1.0):
