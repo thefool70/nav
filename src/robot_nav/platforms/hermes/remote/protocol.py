@@ -16,6 +16,17 @@ class RgbdPoseCapture(D435iCapture):
     pose: Pose2D
 
 
+def validate_camera_subscription(endpoint: str, topic: str, timeout_s: float) -> None:
+    """导航和一次性外参读取共用的 IPC 订阅参数检查，不连接发布器。"""
+    if (not isinstance(endpoint, str) or not endpoint.startswith("ipc:///")
+            or not endpoint.removeprefix("ipc:///").strip("/") or "\x00" in endpoint):
+        raise ValueError("相机地址必须为绝对路径 ZMQ ipc:/// 地址")
+    if not isinstance(topic, str) or not topic.strip():
+        raise ValueError("相机 topic 不能为空")
+    if type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or timeout_s <= 0:
+        raise ValueError("相机等待时间必须为正有限秒数")
+
+
 def decode_capture(parts, msgpack, np):
     """校验发布协议，使用彩色内参、米制深度和同一采集时刻的位姿。"""
     if len(parts) != 4 or sum(map(len, parts)) > MAX_FRAME_BYTES:

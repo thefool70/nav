@@ -16,10 +16,7 @@ import numpy as np
 
 from robot_nav.perception.models.yoloe_targets import text_prompts
 
-from robot_nav.interfaces.types import (
-    TargetObservation,
-    TargetVisibility,
-)
+from robot_nav.interfaces.types import TargetObservation
 
 
 DEFAULT_YOLOE_MODEL_PATH = Path("data/models/yoloe/yoloe-26s-seg.pt")
@@ -32,13 +29,13 @@ class YoloEConfig:
     class_texts: Tuple[str, ...]
     model_path: Path = DEFAULT_YOLOE_MODEL_PATH
     device: str = "cuda"
-    confidence_threshold: float = 0.25
+    confidence_threshold: float = 0.70
     image_size: int = 640
     max_detections: int = 10
 
 
 class YoloEDetector:
-    """固定提示词只影响检测器，输出类别仍与 Qwen 使用的任务类别一致。"""
+    """提示词用于推理，输出类别保留物体目标或场景预设中的名称。"""
 
     def __init__(self, config: YoloEConfig, on_stage=None) -> None:
         on_stage = on_stage or (lambda stage: None)
@@ -74,7 +71,7 @@ class YoloEDetector:
         on_stage("warming_up")
         self.detect_boxes(np.zeros((config.image_size, config.image_size, 3), dtype=np.uint8))
 
-    def detect_boxes(self, rgb) -> Tuple[Tuple[TargetObservation, ...], int]:
+    def detect_boxes(self, rgb) -> Tuple[TargetObservation, ...]:
         """按置信度返回框与原始 RGB 尺寸掩码；未检出返回空列表。"""
         rgb = _as_rgb_array(rgb)
         # Ultralytics 的 numpy 输入约定为 OpenCV BGR。
@@ -90,7 +87,7 @@ class YoloEDetector:
             verbose=False,
         )
         if not results or results[0].boxes is None:
-            return (), 0
+            return ()
 
         boxes = results[0].boxes.cpu().numpy()
         normalized_boxes = np.asarray(boxes.xyxyn, dtype=np.float64)
@@ -98,7 +95,7 @@ class YoloEDetector:
         classes = np.asarray(boxes.cls, dtype=np.int64)
         candidate_count = len(confidences)
         if candidate_count == 0:
-            return (), 0
+            return ()
 
         masks = results[0].masks
         masks = masks.data.cpu().numpy().astype(bool) if masks is not None else None
@@ -114,13 +111,13 @@ class YoloEDetector:
             if bbox_norm is None or not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
                 continue
             observations.append(TargetObservation(
-                TargetVisibility.VISIBLE, bbox_norm=bbox_norm, source="yoloe",
+                bbox_norm=bbox_norm,
                 confidence=confidence, target_mask=masks[int(index)] if masks is not None else None,
                 class_text=self._classes[class_id],
             ))
             if len(observations) >= self._config.max_detections:
                 break
-        return tuple(observations), candidate_count
+        return tuple(observations)
 
 
 def _normalized_box(values: Any) -> Optional[Tuple[float, float, float, float]]:

@@ -1,155 +1,164 @@
-# Hermes 排错
+# Hermes 随车部署与排错
 
-面向 Agent；使用步骤见 [Hermes 使用说明](../hermes.md)。运行和设备检查须遵守 AGENTS.md 的授权规则。
+[运行步骤](../hermes.md) · [导航决策](navigation.md) · [感知](perception.md) · [Rerun](visualization.md)
 
-## 地图缓存
+下文的 `adapter.py`、`laser_map.py`、`remote/` 等位于 `src/robot_nav/platforms/hermes/`。
+其余源码路径从 `src/robot_nav/` 起算。先读配置、源码和已有日志。下列预检或设备操作仅在用户授权对应范围后执行。
 
-- Hermes `platforms/hermes/observed_map.py::HermesObservedMap` 分别缓存世界格网上的
-  `_raw_occupancy` 与 `_inflated_occupancy`。只从当前理论水平 FOV（最远 5m）
-  读取激光历史占用值，膨胀结果也只写回该区域；不能通过累计 seen 掩码每帧重读
-  所有已见格，否则视场外地图会变化。FOV 不读取深度、不检查遮挡。
-  启动点 0.50m 区域只初始化一次，扩图不补读该圆内的视场外新格。原点平移时
-  按首次格网锚点投回当前数组；frame_id、分辨率或 yaw 变化才清空并重新初始化。
-  该规则控制算法使用的 FOV 缓存，不改变 Hermes 内部 SLAM 与避障地图。
-  `platforms/hermes/adapter.py::_capture_frame` 还将同次读取的完整未膨胀图保留为
-  `navigation_map`，供物体障碍定位和停靠；`navigation_clearance_m=0.36` 只在
-  停靠规划时排除障碍邻域。完整图不得回写到 `HermesObservedMap` 的视场外缓存。
-  `HermesObservedMap.update` 返回 `(obstacle_map, visibility_map)`；后者在膨胀前冻结，
-  与探索图使用相同 FOV 缓存。`scan.py` 的方向筛选、固定网格覆盖及
-  首层未知边界均使用视觉图，Frontier 格子仍从探索图转换为世界点。
-  JSONL 的 camera 字段记录 `visibility_map_source`、`origin_in_obstacle_map` 和
-  `origin_in_visibility_map`。底盘格为自由不代表前置相机光心也在自由格；若本地待查
-  数为 0，先检查光心是否落在导航膨胀带，勿直接当作旧视角复用。
-- Hermes 的 `KnownSpaceChassisInterface` 扩展在 `explore.select`、
-  `backtrack.return`、`backtrack.resume`、`target.revisit`、`object.fallback_return`
-  和 `object.approach` 使用。`pipeline/navigation_loop.py::_execute_action` 对物体停靠优先传入
-  `frame.navigation_map`，其余动作传入 `frame.obstacle_map`，同时显式传入
-  `reference_pose=frame.pose`。不能用 FOV 图检查完整导航图选出的物体停靠路径。
-  启动前移与扫描转向仍走普通接口；
-  Habitat 也实现该扩展，在离散动作前检查剩余 navmesh 路径。
-- Hermes `_send_relative_pose` 用 `reference_pose` 还原世界目标与目标 yaw，
-  `start_pose` 仅计算剩余距离和反馈。排查“Action 完成但未到达父节点”时对照
-  `cycle_decision.command.target_world_xy`、`Hermes command target` 和实际终点。
-  不能用放宽到达容差掩盖参考位姿错误；平移完成的 `target_error` 仅相对底盘收到的目标。
-- `interfaces/geometry.py::measure_unknown_path_length` 按格边交点切分每段路径，
-  累加未知部分的实际长度；`None` 和地图外算未知。只触碰格角长度为零，沿格边
-  行走时任一侧未知即计入一次。不能用格数×分辨率代替斜线/部分穿格的长度。
-  Hermes `_check_known_space_path` 将当前位置
-  加在剩余路径前，使用选点地图快照；不能改用原始 Hermes 地图、最新运动帧地图，
-  或仅检查离散路径点，否则会漏掉未知绕行。
-- `HermesConfig.max_unknown_path_m` 与 CLI `--max-unknown-path-m` 默认均为
-  1.5 m，非负有限数。只在未知长度 > 上限时取消（比较保留 1e-9 m 浮点容差）；
-  多段未知区累加，不取最长连续段，不累加不同轮询或已走过的路。0 禁止正长度
-  未知段；地图快照仍固定到选点时刻，不能改成运动中扩展的可见地图。
-- Hermes 路径检查在 `_monitor_action` 的图像采集和进度节流之前执行，不能受
-  `on_motion_plan` 或 `path_error_reported` 控制。空路径继续轮询，路径读取错误
-  则取消并停止运行，不能用可视化路径读取的容错分支掩盖检查失败。
+## 先确认检查的是哪一份代码
 
-## 人工墙的状态与日志
+| 对象 | 位置和判断依据 |
+| --- | --- |
+| SSH | 开发机 Windows 使用 `slamtec-base`。用 `ssh -G slamtec-base` 核对实际主机和用户，隧道脚本另查 `ROBOT_NAV_ONBOARD_HOST` |
+| 运行副本 | `/home/hri/nav`。按文件部署，未包含 `.git`。本地未提交的工作区也可能是部署来源，不能只比较 HEAD |
+| 部署记录 | `deployment-revision.txt` 记录基线、源码清单摘要与备份位置。`deployment-hashes.json` 是部署时的路径 → SHA-256，包含本机配置。两者都不能代替重读文件 |
+| 原始代码备份 | `/home/hri/nav-backup/nav-old.tar.gz` 和 `SHA256SUMS`。在备份目录用 `sha256sum -c SHA256SUMS` 检查。归档含旧版 `config.json`，不含完整虚拟环境和模型 |
+| 导航与 YOLOE | `/home/hri/nav/.venv/bin/python`。`.venv/pyvenv.cfg` 指向 `/home/hri/miniconda3/envs/robot-nav/bin`，`.venv/lib/python3.11/site-packages/__editable__.robot_nav-0.1.0.pth` 指向 `/home/hri/nav/src` |
+| D435i 发布器 | `/home/hri/data_publisher/rgbd_pose_publisher.py`，可用解释器 `/home/hri/miniconda3/envs/map1/bin/python`。需要 pyrealsense2、numpy、pyzmq、msgpack、scipy。导航环境与发布器环境分别排查 |
+| 模型与设备数据 | 保留 `data/models/yoloe/`、`data/credentials/`、`configs/*.local.json`、独立发布器和本机 Ollama。模型环境与服务排查见 [perception.md](perception.md) |
 
-- Hermes 人工墙：`motion_blockage.FrontObstructionDetector.observe` 用 `_poses` 保存
-  窗口内位姿及边界前最近的一帧，不依赖规划路径；动作结束清空。日志 `duration`
-  是实际比较时长，`translation` / `heading_change` 是两端净位移 / 最短角差。
-  `samples` 为最近窗口内实际保留的近障碍样本数。扫描 RotateTo 不启用该检测。
-  `_continuous_frame_loop` 发布停滞事实；首次由 `_RetryFrontObstructionError` 经过取消
-  确认后交给 `_execute_action` 重发。检测器 `_retrying` 记录重发复查阶段，有效运动
-  或动作结束时清除；停滞分支只有 `confirmed_after_retry` 才允许写墙。
-  未知路径超限由 `_commit_front_obstruction(unknown_path=True)` 在取消确认后调用
-  `wall_for_unknown_path(stopped_pose)`，复用窗口深度样本和原目标生成墙，不伪造重试确认。
-  保留 MotionPathUnknownError 供核心按原动作用途恢复；取消确认失败不写墙。
-  日志 phase 区分普通检测与重试复查。
-  `_execute_monitored_action` 对重试受阻确认取消终态后调用
-  `_commit_front_obstruction`。`HermesObservedMap.navigation_map` 向完整图叠加同一份原始墙，
-  `add_permanent_wall` 按停止后 REST 位姿检查净空并拒绝让膨胀墙覆盖当前格。
+对比工作区时，包含已跟踪文件的实际内容和新增源码，排除已删除文件、缓存、模型、日志和机器专属数据。
+先查缺失和多余文件，再将文本的 CRLF 统一为 LF 比较哈希，二进制按原字节比较。另核对 Shell 脚本执行位。
+`requirements-installed.txt` 是旧环境快照，CLIP、SAM-2 条目指向已清理的 `vendor/` 本地源码，不能直接用它重建环境。
 
-## USB 与环境
+## 配置不生效或两台机器行为不同
 
-升级 SDK 后需退出并重启已有相机进程，旧进程不会自动切换到新库。
-若 IMU 在总期限内两路均为 0，先核对当前加载的 SDK 与相机固件，再检查
-Windows 的 `usbipd` 绑定方式。普通共享即使显示 Attached，RGB-D 也能使用，
-仍可能在相机流关闭、重开后没有 IMU 数据。此时取消
-`ROBOT_NAV_SKIP_USB_PREPARE=1`，让启动脚本执行 `bind --force` 并重新转发；
-Windows 枚举名称中的 `435i` 与 `D435i` 均受支持。
-恢复后应检查连续两轮 RGB-D/IMU 切换，不能只用一次冷启动读取判定恢复。
-不要通过延长等待或放宽静止门槛掩盖无数据的问题。官方配套表见
-[RealSense 固件发布说明](https://dev.realsenseai.com/docs/firmware-releases-d400/)。
+1. 查 `pipeline/cli.py::parse_arguments` 解析出的 `--config` 路径。`pipeline/config.py::load_config` 从同一目录加载公共文件、`hermes.json` 和可选的 `hermes.local.json`。按组内字段覆盖，最后应用显式 CLI 选项。
+2. 公共分组为 `navigation / perception / logging`，平台分组为 `hermes / camera`。只有本机文件允许部分字段。拼写错误、重复键、未知分组或类型错误都会中止加载。文件路径相对配置目录解析，裸解释器名保留给 PATH。
+3. 随车配置与[示例](../../configs/hermes.onboard.example.json)核对下表，另有六项固定外参。移植旧单文件配置时逐项比较合并结果，忽略 `_comments`，保留数字、布尔和 null 的类型。不要用示例覆盖现有标定。
+
+| 参数 | 仓库默认 | 随车设置 |
+| --- | --- | --- |
+| `camera.camera_source` | `local` | `remote` |
+| `camera.camera_endpoint` | `ipc:///tmp/robot-nav-camera.sock` | `ipc:///tmp/rgbd_pose.ipc` |
+| `perception.object_python` | `null`，由 CLI 选取 | `/home/hri/nav/.venv/bin/python` |
+| `hermes.action_arrival_position_m` | 0.30 | 0.50 |
+| `logging.no_rerun` | `false` | `true` |
+| `logging.rerun_viewer` | `web` | `native` |
+
+正式运行看 JSONL 的 `run_start.configuration.config_files` 和最终值。预检跳过导航日志，需结合调用命令和上述文件核对。`--enable-motion` 只能从命令行给出。
+
+## 预检能证明什么
+
+`pipeline/launch.py::run_entries` 先调用 `platforms/setup.py::validate_environment`，再按 `args.preflight_only` 进入 `run_preflight`。
+`create_chassis` 传入 `reset_maps=False`，`_print_hermes_preflight` 读取设备信息、SLAM、健康和一帧数据。
+构造运动执行器时还会查询底盘支持的动作名称。预检不请求模型，不运行启动前移，不清图，不创建运动动作。
+
+在随车端 `/home/hri/nav` 分开定位，前一步不需要相机。
+
+```bash
+.venv/bin/python -m robot_nav hermes --preflight-only --base-only
+.venv/bin/python -m robot_nav hermes --preflight-only
+```
+
+| 现象 | 优先核对 |
+| --- | --- |
+| 两种都失败 | `.venv` 基础解释器和可编辑安装路径，`configs/`，`hermes.base_url`，`rest_client.py` 的出错接口。底盘预检仍依赖格网、激光和可用动作类型 |
+| 仅完整预检失败 | 外参六项、发布器进程、IPC 实际绑定、topic、同步拒绝计数和协议。预检不代启外部发布器 |
+| 预检成功但地图大小变化 | `--base-only` 只返回底盘格网，格值全未知。完整预检可用视场内的激光历史扩图。`map=宽×高` 只报告尺寸，不证明非空占用、几何精度或坐标完全正确 |
+| 预检成功但运动会被拒绝 | 健康和模式在预检中只打印。实际发送前 `_require_motion_ready` 拒绝 error/fatal 和 odometry。mapping 时允许 quality=0，纯定位模式要求达到 `min_localization_quality`，默认 1 |
+| 预检成功但正式启动失败 | 正式入口另需非空目标、运动授权、模型和日志资源，按 `_assemble_and_run` 的启动顺序查 [感知](perception.md)和[可视化](visualization.md) |
 
 ## 相机协议与时序
 
-接收端只接受 `rgbd_pose` v2：四段依次为 `rgbd.pose`、msgpack 元数据、RGB8、
-小端 uint16 深度。深度乘 `depth_scale_m` 转为米；深度已对齐到彩色图，使用
-`color_intr`。v2 的 `depth_intr` 描述对齐后的深度图，原始深度内参另存于
-`depth_intr_raw`。接收端要求 `depth_aligned_to=color`、`depth_frame=color_optical`
-且深度宽高与彩色图一致；一次性外参脚本要求 `T_map_camera_frame=color_optical`。
-发布器必须满足接收端要求的 v2 字段。
+### 发布器和导航使用不同解释器
 
-| 发布数据 | 导航使用方式 |
+先查看 `pgrep -af '[r]gbd_pose_publisher.py'` 与 `ss -xlpn | grep -F /tmp/rgbd_pose.ipc`。
+残留的 socket 文件不能证明进程存活。若已有发布器，复用它。确实需要临时启动时，在独立终端执行
+
+```bash
+cd /home/hri/data_publisher
+/home/hri/miniconda3/envs/map1/bin/python -u rgbd_pose_publisher.py
+```
+
+`deployment/hermes/run_camera.sh` 默认调用 PATH 中的 `python3`，通过 `ROBOT_NAV_CAMERA_PYTHON` 指定上述解释器。
+启动后等 `[pub]` 显示 `pose_ok=True`。只结束本次自行启动的发布器，优先用 Ctrl+C，核对 `publisher_stopped` 及 IPC 解绑。关闭导航只关闭订阅端。
+
+### 先查谁没发出数据
+
+发布器每次启动在 `/home/hri/data_publisher/logs/rgbd-publisher-*.jsonl` 写诊断。按事件时间看 `stage`、累计值和 `interval_counts`。
+同一份日志中 `captured` 和 `published` 是发布器计数，不能据此推断导航、YOLOE 或 VLM 消费了多少帧。
+
+| 症状 | 检查字段与入口 |
 | --- | --- |
-| `T_map_base` | 提取 x、y、yaw，作为该帧的底盘 `pose`，不再另查 REST 替换 |
-| `T_map_camera` | 仅一次性获取外参脚本使用，导航接收器不读取 |
-| `timestamp_ns` | 转为 `NavigationFrame.timestamp_s`，保留 RGB 采集时刻的 Unix 秒数 |
-| `frame_id` | 发布帧序号，不作为地图坐标系名称 |
+| `captured` 停止增长 | `stage` 停在 `camera_warmup` 或 `wait_for_frames` 时查相机占用、USB、序列号和设备日志 |
+| 采集增长但发布停滞 | `skipped_unsynced`、`skip_reasons`、`last_rejection`、`pose_api_err` 与 `pose_last_error`。发布器默认不发送无效同步帧 |
+| 持续发布但接收端超时 | 先区分 IPC 本机或 SSH 转发，再查 `camera_topic`、`zmq_drop`、`remote/camera_client.py::_receive_loop` 的具体异常 |
+| 异常退出 | 看最后一行 `event=publisher_stopped` 和 `exit_error`，检查诊断是否中断。整机调度停顿也会推迟心跳 |
 
-FOV、图像投影和物体定位继续使用“同步底盘二维位姿 + 固定安装外参”，
-保持当前底盘近似水平、地面 `z=0` 的算法假设。
+发布器用 Hermes `GET /api/core/slam/v1/localization/pose` 的请求与响应墙钟中点估计位姿时刻，对 RGB 采集时间插值。
+本套发布器默认前后两侧时间差各 ≤100 ms，位姿 RTT 各 ≤40 ms，等待后侧位姿最长 120 ms。查 `sync.dt_before_ms`、`dt_after_ms` 与两侧 RTT。
+彩色与深度的像素对齐不保证硬件同时曝光。默认 848×480、30 FPS，每秒约 61 MB 原始载荷。
 
-接收端校验版本、图像编码、同步有效标记与变换矩阵。无效同步位姿直接报错，
-不拼接“旧图像 + 最新 REST 位姿”。地图和动作执行反馈仍单独读取 REST；
-地图不在同步包内，也不保证与图像同一采集时刻。
+### 协议、时间戳与安装外参
 
-默认 848×480、30 FPS 的对齐 RGB-D 原始载荷约 61 MB/s；常驻订阅会持续使用链路
-带宽。接收线程独占 socket，完整消息解码后原子替换最新包，不排队保存历史帧；
-ZMQ 接收高水位为 1。断流超时后报错，不无限沿用最后一帧，也不静默重试。
+- `remote/protocol.py::decode_capture` 要求 `rgbd_pose` v2。四段依次为主题、msgpack、RGB8、小端 uint16 深度。接收线程精确匹配主题，默认 `rgbd.pose`。整包上限 32 MiB，元数据上限 64 KiB。
+- `pose_valid` 与 `sync.valid` 必须都为真。`depth_aligned_to=color`、`depth_frame=color_optical` 且深度与 RGB 同尺寸。使用 `color_intr` 投影，深度乘 `depth_scale_m` 转米。
+- `T_map_base` 提取 x、y、yaw 作为该帧位姿。`timestamp_ns` 转 Unix 秒。发布器 `frame_id` 是帧号，地图坐标系为 `slamtec_map`。USB 直连另读 REST 位姿，不采用远程插值链路。
+- `remote/camera_client.py` 的接收线程只保留最新完整包。`RCVHWM` 启用逐包回调时为 32，其他情况为 1。`camera_timeout_s` 默认 3 秒，覆盖首次等待、动作后等新包和断流。`after_s` 用本机单调接收时刻筛选，不能证明曝光发生在动作结束后。不要把跨机 Unix 时钟与本机单调时间相减。
+- `deployment/hermes/fetch_camera_extrinsics.py` 才使用 `T_map_camera`，要求 `T_map_camera_frame=color_optical`，用完整矩阵求 `inverse(T_map_base) @ T_map_camera`。脚本读合并后的端点和主题，把六项外参写到公共配置同目录的 `hermes.local.json`。自定义目录用相同的 `--config`。运行中不会重新计算安装外参。
+- `platforms/setup.py::_hermes_extrinsics_from_args` 中六项为 `camera_{forward,left,height}_m` 和 `camera_{yaw,pitch_down,roll}_deg`。合并后六项齐全就跳过标定文件。远程缺项报错。USB 缺项才读存在的 `camera_calibration`，显式非空字段覆盖文件值。若无文件且只给高度，未提供的分量取零，不能据此认定已完成标定。
 
-`--camera-timeout-s` 默认 3 秒，用于首次等帧、动作后等新包及接收断流判断。
-快照读取同时检查本机接收龄。接收龄和源端图像时间是两回事：网络缓冲、发布器
-延迟可能让刚收到的包也已经滞后；本机检查不证明传感器到接收端的绝对帧龄。
-源端 Unix 时间不与开发机单调时间相减，两机未同步时也不能直接相减估计网络延迟。
+## 统一地图与路径约束
 
-发布器用 REST 请求/响应的墙钟中点估计底盘采样时刻，再对 RGB 时刻插值。
-默认要求前后位姿间隔各不超过 100 ms、各自 RTT 不超过 40 ms，等待后侧位姿
-最多 120 ms；无法同步时默认丢帧。因此接收超时也可能由底盘位姿请求或同步失败
-造成，应查看发布器的 `skip_reasons`。这属于软件时间对齐；深度与 RGB 的时间差
-只在 `camera_debug` 中记录，深度空间对齐不表示二者硬件同一时刻曝光。
+### 地图不更新、朝向偏移或脚下出现未知格
 
-导航日志与历史快照沿用原有结构，保存算法使用的拍摄位姿、时间和固定外参。
-发布器每次启动会在 `/home/hri/data_publisher/logs/rgbd-publisher-*.jsonl` 独立记录诊断，
-不依赖导航进程或 Rerun。每秒记录采集阶段、采集与发布计数、累计及本周期同步拒绝原因、
-最近一次拒绝的时间／RTT／位姿时间差、位姿 API 成功与失败次数及最近错误、ZMQ 丢包计数，
-以及距最近采集／发布的时间；退出记录异常原因。计数是本次发布器进程累计值，周期差值
-用于对照导航断流时段。采集阻塞或连续同步拒绝时仍写心跳；整机调度停顿也会延迟心跳。
-修改发布器后需手动重启发布器才生效，不调整同步门槛、采集频率或导航超时。
-验收时先做只读预检，再检查图像投影、历史定位和运动后的新帧。
+1. `adapter.py::_capture_frame` 在等待首张地图前，经 `_map_condition` 发布左右半视角正切。图宽、fx、cx 由 `interfaces/geometry.py::horizontal_camera_slopes` 转换，和扫描使用同一像素边界。`_map_loop` 等待首个视场时不持有组帧锁。预检未启用 YOLOE 回调也能取得视场。
+2. `rest_client.py::get_explore_map` 读取 `/api/core/slam/v1/maps/explore` 的格网几何。`get_laser_scan` 读取 `/api/core/system/v1/laserscan` 中的有效测距、相对前向角和扫描位姿。底盘概率值、RGB-D 深度都不直接写入占用。
+3. `laser_map.py::HermesLaserMap._integrate_scan` 以 `scan.pose` 为射线起点，旋转安装偏移得到光心，再叠加安装 yaw。按格心投影到水平视场，限制光心半径 5 m，不用相机深度额外检查遮挡。不能用 RGB-D 帧位姿替换扫描位姿，也不能仅按激光角度整条丢弃射线。
+4. `_ray_cells` 末格留给命中。格心和真实命中点都在范围内才写障碍，同帧命中优先于其他射线的自由证据。截断处不制造障碍。无效点、未覆盖格和视场外保留旧值。分辨率改变清空历史，扩图以首格中心为锚点。
+5. `virtual_walls.py::VirtualWalls.apply` 在组帧锁内平移墙格索引，只复制墙所在行。车身净空半径 0.36 m，`interfaces/clearance.py` 按需计算。`from_laser_scan` 仅标识来源，控制前沿小孔洞过滤。
 
-## 随车网络
+按同一 `cycle` 对照 `cycle_decision.obstacle_map` 的 `origin`、`resolution_m`、`robot_cell_state`、`unknown_cells`、`virtual_wall_cells` 和 `cycle_decision.camera.origin_in_obstacle_map`。
+光心与车身中心可能分属两格。起点无自由圆豁免。若脚下未知，`navigation/exploration.py::reachable_free_distances` 从最近自由格起算，实际路径仍从车体位置起算。
+`--startup-forward-m 0` 和 `--max-unknown-path-m 0` 同用时，前置相机留下的短未知段可能触发取消。
 
-随车笔记本默认使用本地 Qwen；Wi-Fi 用于远程访问和联网，有线连接用于底盘。底盘 DHCP 提供的
-`192.168.11.1` 不接受 DNS 查询，因此有线连接 `Wired connection 1` 已设置
-`ipv4.ignore-auto-dns=yes` 和 `ipv6.ignore-auto-dns=yes`，域名由 Wi-Fi DNS 解析。
-若重新创建有线连接后出现 `Temporary failure in name resolution`，检查
-`resolvectl status`，避免再次将底盘地址用作 DNS；无需修改模型或密钥。
+### 世界目标偏移或路径被拒绝
 
+- `pipeline/navigation_loop.py::_send` 按 `ActionConstraint.REQUIRE_KNOWN_PATH` 传递决策地图和 `reference_pose=frame.pose`。`HermesAdapter._send_relative_pose` 用参考位姿还原世界目标与 yaw，最新位姿用于判断剩余位移。对照 `cycle_decision.result.command.target_world_xy`、`hermes_action.message` 中的 `target` 和 `final_pose`。启动前移、扫描转向走普通接口。
+- `motion_executor.py::_monitor_action` 在非终态轮询中先查采集错误与平移阻塞，再读位姿及剩余路径。进度输出节流不影响检查。空路径继续轮询，读取异常走取消流程。路径在 Action 创建后才可用，取消前可能已经移动。
+- `_check_known_space_path` 将当前位置接在底盘返回路径前，先查人工墙净空，再对受约束动作调用 `interfaces/geometry.py::measure_unknown_path_length`。只按选点快照，`None` 和地图外都算未知。每次轮询重新累加所有未知段，超过 `max_unknown_path_m + 1e-9` 才拒绝，默认上限 1.5 m。
+- `grid_intervals` 按格边交点切分路径。沿边时任一侧未知就计一次，仅触格角无长度。墙穿越检查用同一切分规则和初始格网索引，包含负行列号。路径碰到已有墙会触发 `MotionBlockedError`。此时只有在取消确认后检测器还报告 `confirmed_after_retry` 才会新增墙。
+
+## 人工墙的状态与日志
+
+`adapter.py::_continuous_frame_loop` → `motion_executor.py::observe_frame` → `motion_blockage.py::FrontObstructionDetector.observe`。
+只在 MoveTo 平移激活。采样按帧时间顺序，丢弃非递增时间戳，`_poses` 保留窗口内样本及窗口起点前最近的样本。
+查看 `hermes_action.message` 内的 `phase`、`duration`、`translation`、`heading_change` 和 `samples`。角差仅供诊断。
+
+| 触发条件 | 执行反馈与更新 |
+| --- | --- |
+| 首次停滞 | 从首帧起默认 3 秒净平移 <0.25 m，`_RetryFrontObstructionError` 走取消确认，`move_to` 向原世界目标重发 |
+| 重试阶段 | 固定 3 秒。有效平移达到半径则清空复查窗口、恢复普通检测。仍停滞才有 `confirmed_after_retry`，取消确认后建墙 |
+| 未知路径超限 | 保留 `MotionPathUnknownError`。确认取消后调用 `wall_for_unknown_path(stopped_pose)`，不等停滞重试 |
+| 取消或终态确认失败 | 终止运行，不建墙、不重发 |
+
+`_commit_front_obstruction` 通过 `HermesAdapter._add_wall` 重新取帧并在组帧锁内写墙。
+近深度只细化墙位置。`front_blockage_distance_m` 默认 0.5 m，采样下限 0.10 m。
+有样本时取障碍物世界坐标中位数，墙放在障碍前 0.15 m 且至少距车 0.60 m。无样本时按目标方向取 0.60 m。
+`VirtualWalls.add_permanent_wall` 用停稳位姿校正净空，沿横向按半格采样，遇未知、占用或图外停止延伸。墙中心在图外或膨胀后覆盖机器人会报错。
+同一格网内扩图只换算墙的行列号，激光不能擦除人工墙。`VirtualWalls.apply` 在地图系、分辨率或原点朝向变化时清空墙和净空记录。
 
 ## 执行与退出定位
 
-- Hermes `MoveToAction` 从首帧积累 `blocked_pose_duration_s`（3s）滑动窗口，无起步宽限。
-  窗口净位移不足 0.25m 即停滞，角差只记录；首次取消确认后重发原目标。
-  重发从首帧复查 3s，位移达到 0.25m 清除重试状态、恢复普通检测；
-  仍不足才取消确认并建墙。RotateTo 不检测；未知路径超限提前取消确认后直接建墙，不等待复查。
-  近深度只细化墙的位置，不参与触发判断。
-  “前向采样区未检出近障碍”指 0.1～`front_blockage_distance_m` 范围内无合格深度簇，
-  不能据此判断目标深度缺失；目标定位看 `object_localized` 的 `mask_used/sample_count/reason`。
-  `--action-stall-timeout-s` 只控制转向无进展上限。Action 轮询默认 0.2s，
-  运动帧间隔默认 0.5s；实际触发时间还受相机采集与 REST 延迟影响。
-- `platforms/hermes/adapter.py::_check_stable_arrival` 对 working Action 检查目标
-  位置误差 ≤`action_arrival_position_m`（0.30m）或转向误差 ≤`yaw_tolerance_rad`（5°）。
-  在容差内连续 `action_arrival_hold_s`（0.001s，实际至少等到后续轮询）相对采样锚点移动 <2cm、转动 <1° 才
-  抛出内部到达信号；MoveTo 还要求先有有效平移。`_execute_monitored_action` 捕获后
-  保留任务供下一 Action 替换；没有下一动作、进入定位、异常或退出时才取消并确认终态。
-  该到位交接不等于固件报告成功。该容差不同于
-  `position_tolerance_m`（0.03m），后者仅决定是否下发微小平移命令。
-- `platforms/setup.py::_move_hermes_forward_on_start` 在 `run_navigation` 之前直接调用
-  底盘；前移 1 m 的可恢复失败/停滞在确认动作结束后继续启动，其他异常仍停止。
-- `platforms/hermes/adapter.py::_execute_action` 将 Action 创建、起始位姿读取和监控
-  放在同一异常范围；`_cancel_active_action` 与 `close` 负责取消遗留动作。已获得
-  ID 时还要确认终态；创建请求失败而没有 ID 时只能尝试取消，原异常仍终止运行。
+- 正式运行创建 HermesAdapter 时，`_reset_mapping` 先读激光，若有当前 Action 则取消并等其终态，再调用 `clear_maps_and_start_mapping` 清空底盘全部地图、启用建图并回读模式。之后才创建本地相机或 IPC 订阅器。外部发布器有独立生命周期。
+- `platforms/setup.py::_move_hermes_forward_on_start` 在 `run_navigation` 前直接发命令，默认 1 m，不等待首个完整组合帧。捕获 `MotionStalledError` 或 `RecoverableMotionError` 后从实际位置继续，其余错误终止。
+- `motion_executor.py::_check_stable_arrival` 仅对 `status=1` 生效。MoveTo 要先观测到有效平移，位置误差进入到位容差。RotateTo 要进入角度容差，默认 5°。稳定锚点后平移 <2 cm 且转角 <1°，保持 `action_arrival_hold_s`（默认 0.001 s，至少再轮询一次）才能提前交接。
+- `position_tolerance_m` 默认 0.03 m，决定是否下发平移。`action_arrival_position_m` 是提前交接的位置容差。`_check_translation_result` 还会核对实际净平移是否达到 `action_stall_translation_m`，`target_error` 作为日志输出。不能从 MoveTo 成功或交接推断位置误差为零。
+- `action_stall_timeout_s` 默认 1 s，只控制转向无进展。取消成功后若复读角误差已在容差内，可按转向完成处理。`action_poll_interval_s` 默认 0.2 s，`motion_frame_interval_s` 默认 0.5 s。实际检测还受相机和 REST 延迟影响。
+- `rest_client.py::wait_for_action` 在 `status=4` 先判断终态，正常完成要求 `result=0`。取消等待用 `require_success=False`。提前交接的 `action_pending` 由下一任务替换，或由 `stop()`、`close()` 收尾。交接后平移复核失败也先取消。创建请求失败没有 ID 时只能尝试取消当前任务，原异常仍终止运行。
+
+## 随车网络与 USB
+
+- 笔记本 Wi-Fi 用于 SSH 和联网，有线连接 `192.168.11.1:1448`。域名解析失败时检查 `resolvectl status`。有线 DHCP 下发的底盘地址不提供 DNS，原连接 `Wired connection 1` 的 IPv4/IPv6 均设为忽略自动 DNS。
+- `deployment/hermes/tunnel.sh` 不带参数时仅转发底盘和相机。默认 SSH 使用 `-F /dev/null`，本机 SSH 别名不会自动生效。查 `ROBOT_NAV_SSH_CONFIG`、`ROBOT_NAV_SSH_IDENTITY`、`ROBOT_NAV_SSH_KNOWN_HOSTS` 与 `ROBOT_NAV_ONBOARD_HOST`。远端启动模式用 `ROBOT_NAV_ONBOARD_REPO` 指定项目根目录。
+- 设备转发从开发机 `127.0.0.1:11448` 到随车可访问的底盘，从 `/tmp/robot-nav-camera.sock` 到 `/tmp/rgbd_pose.ipc`。SSH 服务端需要支持 StreamLocal。更改 `ROBOT_NAV_LOCAL_CAMERA_SOCKET` 或 `ROBOT_NAV_REMOTE_CAMERA_SOCKET` 时同步核对两端地址。确认旧隧道退出后才能处理残留 socket。模型端口 11434 需另行转发。
+- WSL USB 直连才使用 `deployment/hermes/run.sh`。`deployment/realsense/build_rsusb.sh` 默认构建 2.56.5，需 git、cmake、C++ 编译器。`setup_usb_permissions.sh` 设置权限。`run.sh` 注入 RSUSB 库路径，调用 `prepare_d435i.ps1` 转发并等待 `8086:0b3a` 枚举及读写权限。
+- `ROBOT_NAV_SKIP_USB_PREPARE=1` 只跳过 Windows 转发，仍检查设备。升级库后重启相机进程。WSL 已显示 Attached 但反复开流失败时，核对加载的 SDK、固件和强制绑定。导航订阅 RGB-D 和位姿，不需要 IMU 消息。
+
+## 手动面板与导航的差异
+
+`platforms/hermes/chassis_gui.py` 默认连 `http://127.0.0.1:11448`，页面在 `chassis_gui.html`。`_require_ready` 检查健康、定位和已有任务，不与其他客户端形成互斥锁。
+前后目标以当前朝向投到世界坐标，单次最多 0.5 m，转向最多 90°。实际规划不保证直线或倒车。停止操作可能取消其他客户端的任务。
+若移动或转向按钮无响应，先查页面 `input.reportValidity()` 和 `validity.stepMismatch`。距离默认值 0.2 与 `min=0.01, step=0.05`、角度默认值 15 与 `min=1, step=5` 均不对齐，浏览器可能在发请求前拦截。回桩跳过这项校验。
+再查在线与任务状态和 `enabled`。通信失败时核对底盘当前任务，不能据此认定请求未受理。

@@ -46,7 +46,6 @@ class FrontObstruction:
 class FrontObstructionProgress:
     """最近一次滑动窗口比较，供动作日志显示实际时长、位移和角差。"""
 
-    timestamp_s: float
     retrying: bool
     duration_s: float
     depth_m: Optional[float]
@@ -78,7 +77,9 @@ class FrontObstructionDetector:
         self._movement_radius_m = float(movement_radius_m)
         self._lock = threading.Lock()
         self._active = False
-        self._triggered = False
+        # 阻塞结果与窗口在同一把锁下更新，动作切换时一起失效。
+        self._obstruction: Optional[FrontObstruction] = None
+        self._last_progress_second = -1
         # 首次停滞后的原目标重发正在复查；有效平移或动作结束即清除。
         self._retrying = False
         # observe 更新；只保留窗口内位姿及窗口边界之前最近的一帧，动作结束清空。
@@ -90,7 +91,8 @@ class FrontObstructionDetector:
         """新平移动作从首帧积累检测窗口；首次与重试均无额外起步宽限。"""
         with self._lock:
             self._active = True
-            self._triggered = False
+            self._obstruction = None
+            self._last_progress_second = -1
             self._retrying = retrying
             self._poses.clear()
             self._samples.clear()
@@ -99,15 +101,16 @@ class FrontObstructionDetector:
     def stop_translation(self) -> None:
         with self._lock:
             self._active = False
+            self._obstruction = None
             self._retrying = False
             self._poses.clear()
             self._samples.clear()
             self._target_world_xy = None
 
-    def observe(self, frame: NavigationFrame) -> Optional[FrontObstruction]:
-        """只按窗口净位移判停滞；转向仅记录，不作为脱困依据。"""
+    def observe(self, frame: NavigationFrame) -> Optional[FrontObstructionProgress]:
+        """按窗口净位移判停滞，结果留在当前动作窗口，只返回可在锁外记录的进度。"""
         with self._lock:
-            if not self._active or self._triggered:
+            if not self._active or self._obstruction is not None:
                 return None
             timestamp_s = float(frame.timestamp_s)
             if self._poses and timestamp_s <= self._poses[-1][0]:
@@ -130,21 +133,25 @@ class FrontObstructionDetector:
                 self._poses.append((timestamp_s, frame.pose))
                 self._samples.clear()
                 self._record_near_observation(timestamp_s, frame.pose, near)
+                comparison = self._window_comparison()
+            elif comparison.duration_s >= window_s and not moved:
+                self._obstruction = _obstruction_from_window(
+                    self._samples, comparison.duration_s, comparison.sample_count,
+                    frame.pose, self._target_world_xy, self._retrying,
+                )
                 return None
-            if comparison.duration_s < window_s or moved:
-                return None
-            self._triggered = True
-            return _obstruction_from_window(
-                self._samples, comparison.duration_s, comparison.sample_count,
-                frame.pose, self._target_world_xy, self._retrying,
-            )
 
-    def progress(self) -> Optional[FrontObstructionProgress]:
-        """返回窗口两端的比较结果；不额外维护一份位姿或计时状态。"""
-        with self._lock:
-            if not self._active or self._triggered or not self._poses:
+            sample_second = int(timestamp_s)
+            if sample_second <= self._last_progress_second:
                 return None
-            return self._window_comparison()
+            self._last_progress_second = sample_second
+            return comparison
+
+    @property
+    def obstruction(self) -> Optional[FrontObstruction]:
+        """主线程轮询和确认取消后读取同一结果，直到本次平移结束。"""
+        with self._lock:
+            return self._obstruction
 
     def wall_for_unknown_path(self, stopped_pose: Pose2D) -> FrontObstruction:
         """路径超限已取消确认后，复用当前深度样本和原目标生成墙；不要求停滞。"""
@@ -160,7 +167,7 @@ class FrontObstructionDetector:
         started_s, previous = self._poses[0]
         timestamp_s, current = self._poses[-1]
         return FrontObstructionProgress(
-            timestamp_s=timestamp_s, retrying=self._retrying,
+            retrying=self._retrying,
             duration_s=timestamp_s - started_s,
             depth_m=self._samples[-1].depth_m if self._samples else None,
             displacement_m=math.hypot(current.x_m - previous.x_m, current.y_m - previous.y_m),

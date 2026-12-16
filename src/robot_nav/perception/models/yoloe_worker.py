@@ -45,13 +45,13 @@ def main() -> int:
                     continue
                 rgb = np.frombuffer(rgb_bytes, dtype=np.uint8).reshape(
                     request["height_px"], request["width_px"], 3)
-                observations, count = model.detect_boxes(rgb)
+                observations = model.detect_boxes(rgb)
                 result = {"observations": [{
                     "bbox_norm": item.bbox_norm, "confidence": item.confidence,
                     "class_text": item.class_text,
                     "mask_bits": (base64.b64encode(np.packbits(item.target_mask).tobytes()).decode("ascii")
                                   if item.target_mask is not None else None),
-                } for item in observations], "candidate_count": count}
+                } for item in observations]}
                 progress("finished")
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)

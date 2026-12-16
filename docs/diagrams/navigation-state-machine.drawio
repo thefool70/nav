@@ -29,7 +29,7 @@
         <mxCell id="head_target" value="03  目标处理" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=23;fontColor=#334155;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1284" y="170" width="662" height="35" />
         </mxCell>
-        <mxCell id="sub_target" value="目标线索优先；普通模型队列在处理期间暂停" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=14;fontColor=#334155;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="sub_target" value="处理目标时，暂停从普通扫描队列取图和接收新线索" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=14;fontColor=#334155;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1284" y="210" width="662" height="45" />
         </mxCell>
         <mxCell id="panel_async" value="" style="rounded=1;arcSize=2;fillColor=#fbfcfe;strokeColor=#d9e1ec;pointerEvents=0;" vertex="1" parent="1">
@@ -38,34 +38,34 @@
         <mxCell id="head_async" value="04  后台感知" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=23;fontColor=#334155;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="2014" y="170" width="572" height="35" />
         </mxCell>
-        <mxCell id="sub_async" value="perception/ · 逐图提交，FIFO 串行分析" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=14;fontColor=#334155;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="sub_async" value="perception/ · 扫描按提交顺序优先检测，视频限频取最新帧" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=14;fontColor=#334155;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="2014" y="210" width="572" height="45" />
         </mxCell>
         <mxCell id="title" value="机器人语义搜索 · 核心运行状态机" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=32;fontColor=#334155;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="40" y="25" width="1800" height="55" />
         </mxCell>
-        <mxCell id="subtitle" value="Habitat / Hermes 共用主流程 · 状态框保留 SearchPhase 原名；同名 A/B/C/D 端口表示跨区连接" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=17;fontColor=#334155;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="subtitle" value="Habitat / Hermes 共用同一循环。状态名对应 SearchPhase，A、B、C、D 表示跨区连接。" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=17;fontColor=#334155;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="40" y="85" width="2520" height="40" />
         </mxCell>
-        <mxCell id="start" value="&lt;b&gt;启动与装配&lt;/b&gt;&lt;br&gt;校验配置；scene 先由 Qwen 生成固定物体清单&lt;br&gt;共用 YOLOE / Qwen 预热与设备准备&lt;br&gt;pipeline/launch.py::_assemble_and_run" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="start" value="&lt;b&gt;启动与装配&lt;/b&gt;&lt;br&gt;场景使用本地清单，缺少预设则在创建设备前退出&lt;br&gt;真机正式启动会清图，默认先前移 1 m&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;pipeline/launch.py::_assemble_and_run&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="95" y="280" width="440" height="120" />
         </mxCell>
-        <mxCell id="frame" value="&lt;b&gt;取帧与接收结果 · 接口 D&lt;/b&gt;&lt;br&gt;位姿 + RGB-D + 地图；接收后台增量&lt;br&gt;更新 SearchState，优先领取下一条目标线索&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;pipeline/navigation_loop.py::run_navigation_cycle / _prepare_state&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="frame" value="&lt;b&gt;取帧与接收结果 · 接口 D&lt;/b&gt;&lt;br&gt;位姿 + RGB-D + 地图，接收后台增量&lt;br&gt;更新 SearchState，优先领取下一条目标线索&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;pipeline/navigation_loop.py::run_navigation_cycle / _prepare_state&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="95" y="450" width="440" height="110" />
         </mxCell>
         <mxCell id="dispatch" value="&lt;b&gt;navigate() 行为分派&lt;/b&gt;&lt;br&gt;已有目标线索 / 物体历史 → B&lt;br&gt;否则按当前探索阶段 → A&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;navigation/navigator.py::navigate&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="95" y="610" width="440" height="105" />
         </mxCell>
-        <mxCell id="supply" value="&lt;b&gt;补充核心请求，完成本轮决策&lt;/b&gt;&lt;br&gt;采图 → 单图入队 C；缓存评分 → 直接选点&lt;br&gt;历史定位 → 停底盘后调用感知，再交回核心&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;pipeline/navigation_loop.py::_supply_perception&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="supply" value="&lt;b&gt;补充核心请求，完成本轮决策&lt;/b&gt;&lt;br&gt;扫描图提交至 C，末张提交后直接按地图选点&lt;br&gt;历史定位 → 停底盘后调用感知，再交回核心&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;pipeline/navigation_loop.py::_supply_perception&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="95" y="765" width="440" height="115" />
         </mxCell>
-        <mxCell id="execute" value="&lt;b&gt;同步执行 NavigationAction&lt;/b&gt;&lt;br&gt;Adapter 执行转向或移动并监控结果&lt;br&gt;视频继续进入 YOLOE；命中不取消动作&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;pipeline/navigation_loop.py::_execute_action&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="execute" value="&lt;b&gt;同步执行 NavigationAction&lt;/b&gt;&lt;br&gt;Adapter 执行转向或移动并监控结果&lt;br&gt;YOLOE 继续检测，命中不取消动作&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;pipeline/navigation_loop.py::_execute_action&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="95" y="930" width="440" height="110" />
         </mxCell>
-        <mxCell id="feedback" value="&lt;b&gt;执行反馈 → 状态更新&lt;/b&gt;&lt;br&gt;成功继续；可恢复失败按动作用途处理&lt;br&gt;保留实际位置，不假装到达或已检查&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;navigation/navigator.py::apply_execution_result&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="feedback" value="&lt;b&gt;执行反馈 → 状态更新&lt;/b&gt;&lt;br&gt;成功继续，可恢复失败按动作用途处理&lt;br&gt;保留实际位置，不假装到达或已检查&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;navigation/navigator.py::apply_execution_result&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="95" y="1090" width="440" height="110" />
         </mxCell>
-        <mxCell id="next" value="&lt;b&gt;终态或继续？&lt;/b&gt;&lt;br&gt;未终止：保存状态，下一周期重新取帧&lt;br&gt;纯等待不消耗 max_cycles 决策额度" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f3f5f8;strokeColor=#9ba8b8;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="next" value="&lt;b&gt;终态或继续？&lt;/b&gt;&lt;br&gt;未终止时保存状态，下一周期重新取帧&lt;br&gt;纯等待不消耗 max_cycles 决策额度" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f3f5f8;strokeColor=#9ba8b8;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="95" y="1250" width="440" height="110" />
         </mxCell>
         <mxCell id="r1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="start" target="frame">
@@ -86,7 +86,7 @@
         <mxCell id="r6" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="feedback" target="next">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="loop" value="下一周期" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="next" target="frame">
+        <mxCell id="loop" value="下一周期" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;horizontal=0;" edge="1" parent="1" source="next" target="frame">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
               <mxPoint x="65" y="1305" />
@@ -94,31 +94,31 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="recovery" value="&lt;b&gt;动作失败恢复&lt;/b&gt;&lt;br&gt;扫描失败重建方向；探索失败排除尝试点&lt;br&gt;回退失败跳过父节点；物体停靠失败换点&lt;br&gt;场景环视转向失败：放弃当前线索" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fff4e3;strokeColor=#c99740;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="recovery" value="&lt;b&gt;动作失败恢复&lt;/b&gt;&lt;br&gt;扫描失败重建方向，探索失败排除尝试点&lt;br&gt;回退失败跳过父节点，物体停靠失败换点&lt;br&gt;场景环视转向失败时放弃当前线索" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fff4e3;strokeColor=#c99740;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="95" y="1440" width="440" height="185" />
         </mxCell>
-        <mxCell id="wall" value="&lt;b&gt;Hermes 阻塞处理&lt;/b&gt;&lt;br&gt;3 秒净位移不足 0.25 m → 取消确认并重发原目标&lt;br&gt;重试后 3 秒仍无有效平移／未知路径超限 → 人工墙&lt;br&gt;取消并确认终态后反馈 PATH_BLOCKED / PATH_UNKNOWN&lt;br&gt;墙在本次运行持续生效，限制后续路径&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;platforms/hermes/adapter.py&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fff4e3;strokeColor=#c99740;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="95" y="1675" width="440" height="130" />
+        <mxCell id="wall" value="&lt;b&gt;Hermes 阻塞处理&lt;/b&gt;&lt;br&gt;默认 3 秒净位移不足 0.25 m → 取消确认后重发&lt;br&gt;复查仍停滞或未知路径超限 → 取消确认后尝试建墙&lt;br&gt;反馈 PATH_BLOCKED 或 PATH_UNKNOWN&lt;br&gt;无法确认停止时中止运行&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;platforms/hermes/motion_executor.py · motion_blockage.py&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fff4e3;strokeColor=#c99740;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="95" y="1660" width="440" height="155" />
         </mxCell>
-        <mxCell id="exit" value="&lt;b&gt;运行退出与资源收尾&lt;/b&gt;&lt;br&gt;COMPLETE → 0；STOPPED → 3&lt;br&gt;FAILED / 周期上限 → 1；系统异常中止&lt;br&gt;退出关闭设备、感知及日志" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fceeed;strokeColor=#bc706d;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="exit" value="&lt;b&gt;运行退出与资源收尾&lt;/b&gt;&lt;br&gt;COMPLETE → 0，STOPPED → 3&lt;br&gt;FAILED / 周期上限 → 1，系统异常中止&lt;br&gt;退出关闭设备、感知及日志" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fceeed;strokeColor=#bc706d;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="95" y="1860" width="440" height="120" />
         </mxCell>
         <mxCell id="A" value="&lt;b&gt;A · 常规探索入口&lt;/b&gt;&lt;br&gt;启动或探索移动后进入 SCANNING" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;arcSize=50;dashed=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="715" y="280" width="430" height="70" />
         </mxCell>
-        <mxCell id="scan" value="&lt;b&gt;SCANNING · 局部扫描&lt;/b&gt;&lt;br&gt;规划未检查的局部 Frontier 方向&lt;br&gt;转向到位 → 采集单张历史 RGB-D → C&lt;br&gt;无待查方向：仍采当前图，不额外转向&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;scan.py::continue_scanning&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="scan" value="&lt;b&gt;SCANNING · 局部扫描&lt;/b&gt;&lt;br&gt;规划未检查的局部 Frontier 方向&lt;br&gt;转向到位 → 采集单张历史 RGB-D → C&lt;br&gt;无待查方向时仍拍当前图，无需转向&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;scan.py::continue_scanning&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="715" y="405" width="430" height="145" />
         </mxCell>
-        <mxCell id="select" value="&lt;b&gt;EXPLORING · Frontier 选点&lt;/b&gt;&lt;br&gt;提取可达边界，过滤失效/已尝试/屏蔽区域&lt;br&gt;优先新候选：几何分 + 已返回的语义分&lt;br&gt;缺语义分用几何分；未选新方向暂存&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;exploration.py::select_exploration_target&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="select" value="&lt;b&gt;扫描结束 · Frontier 选点&lt;/b&gt;&lt;br&gt;筛除不可达、已尝试或屏蔽的区域&lt;br&gt;新方向按「跨度 − 0.05 × 路径长度」降序选取&lt;br&gt;先走首选方向，其余新方向按排名暂存&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;exploration.py::select_exploration_target&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="715" y="625" width="430" height="145" />
         </mxCell>
-        <mxCell id="move" value="&lt;b&gt;提交探索移动&lt;/b&gt;&lt;br&gt;记录分支历史，执行选中 Frontier 命令&lt;br&gt;提交时预置 SCANNING；同步运动后再取帧&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;exploration.py::commit_frontier_move&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="move" value="&lt;b&gt;提交探索移动&lt;/b&gt;&lt;br&gt;记录分支历史，执行选中 Frontier 命令&lt;br&gt;提交时预置 SCANNING，同步运动后再取帧&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;exploration.py::commit_frontier_move&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="715" y="840" width="430" height="100" />
         </mxCell>
-        <mxCell id="back" value="&lt;b&gt;BACKTRACKING · 逐级回退&lt;/b&gt;&lt;br&gt;新方向耗尽 → 返回当前分支栈顶节点&lt;br&gt;距节点 ≤ 0.25 m：刷新候选，不额外扫描&lt;br&gt;有暂存方向按原顺序恢复；无方向再退一层&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;exploration.py::begin_backtracking&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="back" value="&lt;b&gt;BACKTRACKING · 逐级回退&lt;/b&gt;&lt;br&gt;新方向耗尽 → 返回当前分支栈顶节点&lt;br&gt;距节点 ≤ 0.25 m 时刷新候选，无需扫描&lt;br&gt;按原顺序恢复暂存方向，否则退栈再选&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;exploration.py::begin_backtracking&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="715" y="1020" width="430" height="145" />
         </mxCell>
-        <mxCell id="wait" value="&lt;b&gt;WAITING_FOR_SEMANTICS&lt;/b&gt;&lt;br&gt;分支耗尽但后台工作/线索未处理完：原地等&lt;br&gt;新线索 → B；出现新候选/待查边界 → 扫描&lt;br&gt;结果失败不等于“已经检查”&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;exploration.py::wait_for_semantics_or_finish&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="wait" value="&lt;b&gt;WAITING_FOR_SEMANTICS&lt;/b&gt;&lt;br&gt;分支耗尽且仍有待处理任务时原地等待&lt;br&gt;新线索 → B，新方向或待查边界 → 扫描&lt;br&gt;同一地图系的扫描图在检测完成后登记覆盖&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;exploration.py::wait_for_semantics_or_finish&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#eaf2ff;strokeColor=#628ac4;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="715" y="1240" width="430" height="140" />
         </mxCell>
         <mxCell id="failed" value="&lt;b&gt;FAILED · 探索方向耗尽&lt;/b&gt;&lt;br&gt;没有有效方向，且队列与线索已经耗尽&lt;br&gt;NO_SOLUTION / explore.exhausted" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fceeed;strokeColor=#bc706d;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
@@ -130,19 +130,18 @@
         <mxCell id="a2" value="本轮方向采集结束" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="scan" target="select">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="scanloop" value="下一方向 / 转向恢复" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=1;exitY=0.25;entryX=1;entryY=0.8;" edge="1" parent="1" source="scan" target="scan">
+        <mxCell id="scanloop" value="下一方向" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=1;exitY=0.25;entryX=1;entryY=0.8;horizontal=0;" edge="1" parent="1" source="scan" target="scan">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
-              <mxPoint x="1180" y="445" />
-              <mxPoint x="1195" y="445" />
-              <mxPoint x="1195" y="520" />
+              <mxPoint x="1195" y="441.25" />
+              <mxPoint x="1195" y="521" />
             </Array>
           </mxGeometry>
         </mxCell>
         <mxCell id="a3" value="有新候选" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="select" target="move">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="a4" value="移动完成 / 可恢复失败后重查" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="move" target="scan">
+        <mxCell id="a4" value="移动后重查" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;horizontal=0;" edge="1" parent="1" source="move" target="scan">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
               <mxPoint x="675" y="890" />
@@ -150,7 +149,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="a5" value="无新候选" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.5;" edge="1" parent="1" source="select" target="back">
+        <mxCell id="a5" value="无新候选" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.5;horizontal=0;" edge="1" parent="1" source="select" target="back">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
               <mxPoint x="1205" y="697" />
@@ -158,25 +157,25 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="a6" value="有有效暂存方向" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.5;entryY=1;" edge="1" parent="1" source="back" target="move">
+        <mxCell id="a6" value="有可用暂存方向" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.5;entryY=1;" edge="1" parent="1" source="back" target="move">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="backloop" value="无方向：退一层" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=1;exitY=0.75;entryX=0.5;entryY=1;" edge="1" parent="1" source="back" target="back">
+        <mxCell id="backloop" value="再退一层" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=1;exitY=0.75;entryX=0.5;entryY=1;" edge="1" parent="1" source="back" target="back">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
-              <mxPoint x="1170" y="1125" />
+              <mxPoint x="1180" y="1128.75" />
               <mxPoint x="1180" y="1195" />
               <mxPoint x="930" y="1195" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="a7" value="分支栈耗尽；有待处理工作" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.2;exitY=1;entryX=0.2;entryY=0;" edge="1" parent="1" source="back" target="wait">
+        <mxCell id="a7" value="分支耗尽，仍有待处理工作" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.2;exitY=1;entryX=0.2;entryY=0;" edge="1" parent="1" source="back" target="wait">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
         <mxCell id="a8" value="耗尽且无方向 / 线索" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="wait" target="failed">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="a9" value="出现新候选 / 未查边界" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.24;" edge="1" parent="1" source="wait" target="scan">
+        <mxCell id="a9" value="新方向或未查边界" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.24;horizontal=0;" edge="1" parent="1" source="wait" target="scan">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
               <mxPoint x="655" y="1310" />
@@ -184,47 +183,52 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="anote" value="&lt;b&gt;探索顺序与等待边界&lt;/b&gt;&lt;br&gt;返回节点显露新候选时，也可转入选点&lt;br&gt;若分支与队列已同时耗尽，可直接 FAILED&lt;br&gt;普通评分不会中断或修改正在执行的移动" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f3f5f8;strokeColor=#9ba8b8;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="anote" value="&lt;b&gt;探索顺序与等待条件&lt;/b&gt;&lt;br&gt;返回节点出现新候选时，也可转入选点&lt;br&gt;若分支与队列已同时耗尽，可直接 FAILED&lt;br&gt;后台检测异常会中止运行" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f3f5f8;strokeColor=#9ba8b8;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="715" y="1650" width="430" height="135" />
         </mxCell>
-        <mxCell id="aport" value="&lt;b&gt;A ↔ B · 目标处理优先&lt;/b&gt;&lt;br&gt;每周期先取线索；执行中的动作先同步结束&lt;br&gt;目标处理结束后，按其结果完成、停止或恢复探索" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f3f5f8;strokeColor=#9ba8b8;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;arcSize=50;dashed=1;" vertex="1" parent="1">
+        <mxCell id="aport" value="&lt;b&gt;A ↔ B · 目标处理优先&lt;/b&gt;&lt;br&gt;每周期先取线索，已下发的动作先执行完&lt;br&gt;目标处理结束后，按其结果完成、停止或恢复探索" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f3f5f8;strokeColor=#9ba8b8;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;arcSize=50;dashed=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="715" y="1840" width="430" height="115" />
         </mxCell>
         <mxCell id="B" value="&lt;b&gt;B · 激活目标线索&lt;/b&gt;&lt;br&gt;保存拍摄位姿、历史 RGB-D、类别与框&lt;br&gt;object / scene 共用历史定位与接近" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#e9f6ef;strokeColor=#52966c;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;arcSize=50;dashed=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1350" y="280" width="530" height="95" />
         </mxCell>
-        <mxCell id="scene" value="&lt;b&gt;CONFIRMING_SCENE · 场景尾处理&lt;/b&gt;&lt;br&gt;停靠后原地一圈、分方向停稳采图&lt;br&gt;编号网格合图 → Qwen 综合判断&lt;br&gt;通过 → COMPLETE；否决 → 排除入镜线索并继续&lt;br&gt;pipeline/navigation_loop.py::_confirm_scene_at_target" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#e9f6ef;strokeColor=#52966c;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="scene" value="&lt;b&gt;CONFIRMING_SCENE · 停靠后环视&lt;/b&gt;&lt;br&gt;转向停稳并采图，整轮合图只请求一次视觉语言模型&lt;br&gt;明确否决才排除环视中可定位的实例&lt;br&gt;低置信肯定或转向失败则换线索，判断无效则中止&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;pipeline/navigation_loop.py::_confirm_scene_at_target&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#e9f6ef;strokeColor=#52966c;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1350" y="440" width="530" height="125" />
         </mxCell>
-        <mxCell id="localize" value="&lt;b&gt;LOCALIZING_OBJECT · 历史定位&lt;/b&gt;&lt;br&gt;复用置信度融合认可的历史框&lt;br&gt;YOLOE 掩码 → 框内深度 → 地图障碍射线&lt;br&gt;得到目标坐标才规划停靠；不再请求 VLM&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;target_search.py / perception/object_localizer.py&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#e9f6ef;strokeColor=#52966c;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="localize" value="&lt;b&gt;LOCALIZING_OBJECT · 历史定位&lt;/b&gt;&lt;br&gt;使用拍摄时的位姿、RGB-D 和 YOLOE 检测框&lt;br&gt;掩码内深度 → 框内深度 → 地图障碍射线&lt;br&gt;得到目标坐标后，在当前地图上规划停靠&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;target_search.py / perception/object_localizer.py&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#e9f6ef;strokeColor=#52966c;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1350" y="650" width="530" height="145" />
         </mxCell>
-        <mxCell id="approach" value="&lt;b&gt;APPROACHING_OBJECT · 规划并接近&lt;/b&gt;&lt;br&gt;选择可达、有净空的停靠点并对准目标&lt;br&gt;成功：object 完成；scene 进入环视确认&lt;br&gt;运动失败换点，每条线索最多三次停靠&lt;br&gt;target_search.py::plan_approach" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#e9f6ef;strokeColor=#52966c;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="approach" value="&lt;b&gt;APPROACHING_OBJECT · 规划并接近&lt;/b&gt;&lt;br&gt;选择可达、有净空的停靠点并对准目标&lt;br&gt;停靠成功后 object 完成，scene 进入环视确认&lt;br&gt;运动失败换点，每条线索最多三次停靠&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;target_search.py::plan_approach&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#e9f6ef;strokeColor=#52966c;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1350" y="870" width="530" height="135" />
         </mxCell>
-        <mxCell id="history" value="&lt;b&gt;当前线索失败 → 继续历史&lt;/b&gt;&lt;br&gt;无法定位 / 无停靠点 / 三次停靠失败&lt;br&gt;保持当前位置，取下一条线索 → 历史定位&lt;br&gt;线索暂时用完但仍有任务：恢复已有队列并等待&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;discard_object_clue / continue_object_history&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fff4e3;strokeColor=#c99740;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="history" value="&lt;b&gt;当前线索失败 → 尝试历史线索&lt;/b&gt;&lt;br&gt;无法定位 / 无停靠点 / 三次停靠失败&lt;br&gt;保持当前位置，取下一条线索 → 历史定位&lt;br&gt;暂时无可用线索时，恢复队列并等待剩余结果&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;discard_object_clue / continue_object_history&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fff4e3;strokeColor=#c99740;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1350" y="1080" width="530" height="135" />
         </mxCell>
-        <mxCell id="histend" value="&lt;b&gt;历史队列彻底耗尽&lt;/b&gt;&lt;br&gt;曾定位成功但未完成接近 → 恢复探索 A&lt;br&gt;全部历史都无法定位 → 保底返回首条拍摄位姿" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fff4e3;strokeColor=#c99740;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="histend" value="&lt;b&gt;历史队列彻底耗尽&lt;/b&gt;&lt;br&gt;曾成功定位但任务未完成 → 恢复探索 A&lt;br&gt;全部历史都无法定位 → 保底返回首条拍摄位姿" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fff4e3;strokeColor=#c99740;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1350" y="1290" width="530" height="105" />
         </mxCell>
-        <mxCell id="fallback" value="&lt;b&gt;REVISITING_TARGET · 物体保底&lt;/b&gt;&lt;br&gt;返回首条线索拍摄点并恢复朝向&lt;br&gt;到位或返回失败均停止，不继续搜索&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;target_search.py::_return_to_capture&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fff4e3;strokeColor=#c99740;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="fallback" value="&lt;b&gt;REVISITING_TARGET · 返回拍摄点&lt;/b&gt;&lt;br&gt;返回首条线索拍摄点并恢复朝向&lt;br&gt;到位或返回失败均停止，不继续搜索&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;target_search.py::_return_to_capture&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fff4e3;strokeColor=#c99740;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1350" y="1470" width="530" height="105" />
         </mxCell>
-        <mxCell id="stopped" value="&lt;b&gt;STOPPED · 停止但未完成&lt;/b&gt;&lt;br&gt;物体保底流程结束；CLI 退出码 3" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fceeed;strokeColor=#bc706d;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="stopped" value="&lt;b&gt;STOPPED · 停止但未完成&lt;/b&gt;&lt;br&gt;返回拍摄点的保底流程结束，CLI 退出码 3" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#fceeed;strokeColor=#bc706d;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1350" y="1645" width="530" height="80" />
         </mxCell>
         <mxCell id="complete" value="&lt;b&gt;COMPLETE · 搜索成功&lt;/b&gt;&lt;br&gt;物体停靠成功 / 停靠后场景环视确认通过&lt;br&gt;CLI 退出码 0" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#e9f6ef;strokeColor=#52966c;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1350" y="1850" width="530" height="105" />
         </mxCell>
-        <mxCell id="b1" value="scene 停靠成功" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="approach" target="scene">
-          <mxGeometry as="geometry" relative="1" />
-        </mxCell>
-        <mxCell id="b2" value="共用物体流程" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="B" target="localize">
+        <mxCell id="b1" value="场景停靠成功" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=1;exitY=0.24;entryX=1;entryY=0.82;horizontal=0;" edge="1" parent="1" source="approach" target="scene">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
-              <mxPoint x="1310" y="327" />
-              <mxPoint x="1310" y="722" />
+              <mxPoint x="1900" y="902.4" />
+              <mxPoint x="1900" y="542.5" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="b2" value="激活后定位" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;horizontal=0;" edge="1" parent="1" source="B" target="localize">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1318" y="327.5" />
+              <mxPoint x="1318" y="722.5" />
             </Array>
           </mxGeometry>
         </mxCell>
@@ -234,19 +238,19 @@
         <mxCell id="b4" value="无可用停靠点 / 尝试耗尽" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="approach" target="history">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="b5" value="无法定位" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.5;" edge="1" parent="1" source="localize" target="history">
+        <mxCell id="b5" value="无法定位" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=1;exitY=0.15;entryX=1;entryY=0.5;horizontal=0;" edge="1" parent="1" source="localize" target="history">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
-              <mxPoint x="1920" y="722" />
+              <mxPoint x="1920" y="671.75" />
               <mxPoint x="1920" y="1147" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="b6" value="下一历史线索" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.72;" edge="1" parent="1" source="history" target="localize">
+        <mxCell id="b6" value="下一历史线索" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.72;horizontal=0;" edge="1" parent="1" source="history" target="localize">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
-              <mxPoint x="1290" y="1147" />
-              <mxPoint x="1290" y="755" />
+              <mxPoint x="1298" y="1147.5" />
+              <mxPoint x="1298" y="754.4" />
             </Array>
           </mxGeometry>
         </mxCell>
@@ -259,7 +263,7 @@
         <mxCell id="b9" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#60758d;fontColor=#60758d;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="fallback" target="stopped">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="b10" value="场景确认通过" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#52966c;fontColor=#52966c;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.5;" edge="1" parent="1" source="scene" target="complete">
+        <mxCell id="b10" value="场景确认通过" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#52966c;fontColor=#52966c;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.5;horizontal=0;" edge="1" parent="1" source="scene" target="complete">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
               <mxPoint x="1945" y="502" />
@@ -267,63 +271,68 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="b11" value="object 停靠成功" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#52966c;fontColor=#52966c;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="approach" target="complete">
+        <mxCell id="b11" value="物体停靠成功" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#52966c;fontColor=#52966c;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0;exitY=0.15;entryX=0;entryY=0.5;horizontal=0;" edge="1" parent="1" source="approach" target="complete">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
-              <mxPoint x="1330" y="937" />
-              <mxPoint x="1330" y="1902" />
+              <mxPoint x="1324" y="890.25" />
+              <mxPoint x="1324" y="1902.5" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="C" value="&lt;b&gt;C · 扫描图 + 限频 YOLOE&lt;/b&gt;&lt;br&gt;固定原图、同帧深度、位姿和相机标定&lt;br&gt;扫描图与中等分视频候选入队；高分直接交付" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;arcSize=50;dashed=1;" vertex="1" parent="1">
+        <mxCell id="C" value="&lt;b&gt;C · 扫描与视频输入&lt;/b&gt;&lt;br&gt;扫描保留每个选定朝向的画面和覆盖&lt;br&gt;视频仅保留最新一帧，默认检测上限 10 Hz" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;arcSize=50;dashed=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="2075" y="280" width="450" height="100" />
         </mxCell>
-        <mxCell id="snapshot" value="&lt;b&gt;串行快照准备&lt;/b&gt;&lt;br&gt;RGB 打包、同帧深度复制到内存&lt;br&gt;准备一张即进入模型 FIFO&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;session.py / snapshots.py&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="snapshot" value="&lt;b&gt;准备扫描快照&lt;/b&gt;&lt;br&gt;固定图像、同帧深度、拍摄位姿和标定&lt;br&gt;打包后按顺序进入扫描队列&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;session.py::_prepare_scan / snapshots.py&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="2075" y="450" width="450" height="105" />
         </mxCell>
-        <mxCell id="vlm" value="&lt;b&gt;单图 VLM 分析&lt;/b&gt;&lt;br&gt;共用物体输出：score + 类别 + 框 + confidence&lt;br&gt;逐项校验，失败与未命中分开&lt;br&gt;场景尾处理另用合图判断 found + confidence&lt;br&gt;vlm_client.py / perception/vlm_analysis.py" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="detector" value="&lt;b&gt;YOLOE 物体检测&lt;/b&gt;&lt;br&gt;扫描优先，视频按频率上限取帧&lt;br&gt;两种任务共用 yolo_confidence，默认 0.70&lt;br&gt;物体用目标类别，场景用本地预设的线索类别&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;perception/session.py::_detection_loop · models/yoloe.py&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="2075" y="625" width="450" height="125" />
         </mxCell>
-        <mxCell id="cache" value="&lt;b&gt;保存结果，等待主循环接收&lt;/b&gt;&lt;br&gt;图像分数赋给同图可见候选；首次有效分保留&lt;br&gt;高分单路 / 中等分同框联合：保留目标框与深度&lt;br&gt;有效扫描检测才登记已检查覆盖；失败单独记录" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="results" value="&lt;b&gt;保留同帧检测结果&lt;/b&gt;&lt;br&gt;普通画面只保留最佳实例及其掩码&lt;br&gt;视频按视角去重，命中并接纳后才保存深度&lt;br&gt;扫描未命中时释放快照，保留待接收覆盖&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;perception/session.py::_publish_result&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="2075" y="825" width="450" height="140" />
         </mxCell>
-        <mxCell id="D" value="&lt;b&gt;D · 下一周期合入主循环&lt;/b&gt;&lt;br&gt;begin_cycle → receive_perception&lt;br&gt;分数用于后续选点；线索按可用顺序进入 B&lt;br&gt;后台不控制底盘，不直接修改 SearchState&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;pipeline/navigation_loop.py::_prepare_state / navigation/navigator.py&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;arcSize=50;dashed=1;" vertex="1" parent="1">
+        <mxCell id="D" value="&lt;b&gt;D · 在周期开始时接收结果&lt;/b&gt;&lt;br&gt;同地图系扫描完成即登记覆盖，视频只提供线索&lt;br&gt;过滤已否决的实例，按完成顺序向 B 交付线索&lt;br&gt;后台不控制底盘，不直接修改 SearchState&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;session.py::begin_cycle → navigator.py::receive_perception&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;arcSize=50;dashed=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="2075" y="1040" width="450" height="120" />
         </mxCell>
-        <mxCell id="c1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#9675bd;fontColor=#9675bd;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="C" target="snapshot">
+        <mxCell id="c1" value="扫描图" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#9675bd;fontColor=#9675bd;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="C" target="snapshot">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="c2" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#9675bd;fontColor=#9675bd;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="snapshot" target="vlm">
+        <mxCell id="c2" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#9675bd;fontColor=#9675bd;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="snapshot" target="detector">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="c3" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#9675bd;fontColor=#9675bd;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="vlm" target="cache">
+        <mxCell id="c3" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#9675bd;fontColor=#9675bd;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="detector" target="results">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="c4" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#9675bd;fontColor=#9675bd;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="cache" target="D">
+        <mxCell id="c4" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.6;strokeColor=#9675bd;fontColor=#9675bd;fontSize=13;fontFamily=Microsoft YaHei;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="results" target="D">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="pause" value="&lt;b&gt;目标处理时的暂停规则&lt;/b&gt;&lt;br&gt;暂停普通 VLM 队列，迟到结果暂存&lt;br&gt;已开始请求和快照准备可收尾&lt;br&gt;需要更多历史线索时，仅恢复已有队列&lt;br&gt;YOLOE 继续限频检测；暂停时不新增视频任务" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f3f5f8;strokeColor=#9ba8b8;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="pause" value="&lt;b&gt;目标处理时的暂停规则&lt;/b&gt;&lt;br&gt;暂停普通扫描出队，已开始的任务可完成&lt;br&gt;暂停接收普通结果，视频继续检测但不新增线索&lt;br&gt;等待剩余历史结果时恢复出队和接收&lt;br&gt;环视直接采图并检测，绕开普通扫描队列" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f3f5f8;strokeColor=#9ba8b8;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="2075" y="1250" width="450" height="160" />
         </mxCell>
-        <mxCell id="lifetime" value="&lt;b&gt;随车本地模型的生命周期&lt;/b&gt;&lt;br&gt;启动导航且选择本机 Qwen3.5-4B → 预热&lt;br&gt;连续 5 分钟无模型请求 → Ollama 卸载&lt;br&gt;没有保活心跳；下次请求重新加载&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;perception/models/ollama_warmup.py / nav-vlm.service&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="scene_model" value="&lt;b&gt;视觉语言模型只负责到场确认&lt;/b&gt;&lt;br&gt;物体搜索全程只用 YOLOE 检测&lt;br&gt;场景搜索仅在每轮环视后请求一次合图判断&lt;br&gt;found=true 且达到 scene_confidence 才通过&lt;br&gt;&lt;font color=&quot;#64748b&quot; style=&quot;font-size:12px&quot;&gt;perception/scene_confirmation.py · models/vlm_client.py&lt;/font&gt;" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f1ecfb;strokeColor=#9675bd;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="2075" y="1490" width="450" height="140" />
         </mxCell>
-        <mxCell id="legend" value="&lt;b&gt;读图说明&lt;/b&gt;&lt;br&gt;蓝色：运行编排 / 探索状态&lt;br&gt;绿色：目标定位、返回与成功&lt;br&gt;紫色虚线：后台数据处理，不代表底盘动作&lt;br&gt;橙色：可恢复分支；红色：停止或失败&lt;br&gt;A/B/C/D：同名跨区端口，避免长线交叉" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f3f5f8;strokeColor=#9ba8b8;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="legend" value="&lt;b&gt;读图说明&lt;/b&gt;&lt;br&gt;蓝色标出运行循环与探索状态&lt;br&gt;绿色标出目标定位、接近与成功&lt;br&gt;紫色标出视觉处理，虚线传递异步结果&lt;br&gt;橙色标出恢复分支，红色表示停止或失败&lt;br&gt;同名 A/B/C/D 端口连接不同区域" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#f3f5f8;strokeColor=#9ba8b8;strokeWidth=1.5;fontColor=#20324a;fontFamily=Microsoft YaHei;fontSize=16;spacing=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="2075" y="1710" width="450" height="220" />
         </mxCell>
-        <mxCell id="footer" value="实现映射：pipeline/navigation_loop.py 负责副作用与动作反馈；navigation/navigator.py 分派行为；SearchState 保存跨周期状态；SemanticPerception 保存队列与快照。&lt;br&gt;本图合并重复周期和局部辅助计算；蓝/绿状态名对应 SearchPhase，其他框表示操作或条件。系统故障、输入错误、用户中断或决策上限均可结束运行。" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=16;fontColor=#334155;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="footer" value="pipeline/navigation_loop.py 负责调用设备、感知并反馈动作结果，navigation/navigator.py 分派行为。SearchState 保存跨周期搜索状态，SemanticPerception 保存队列与快照。&lt;br&gt;框内大写阶段名对应 SearchPhase。系统故障、输入错误、用户中断或达到决策上限均可结束运行。" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=16;fontColor=#334155;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="45" y="2040" width="2530" height="85" />
         </mxCell>
-        <mxCell id="yolo_direct" source="C" target="cache" value="YOLOE 高分" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;strokeColor=#9374b5;fontColor=#654d8a;fontSize=14;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.5;">
+        <mxCell id="video_input" source="C" target="detector" value="最新视频帧" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;strokeColor=#9374b5;fontColor=#654d8a;fontSize=14;labelBackgroundColor=#ffffff;horizontal=0;exitX=1;exitY=0.5;entryX=1;entryY=0.5;">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
-              <mxPoint x="2545.0" y="330.0" />
-              <mxPoint x="2545.0" y="875.0" />
+              <mxPoint x="2560" y="330" />
+              <mxPoint x="2560" y="687.5" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="scene_rejected" value="未确认：继续线索 / 探索" source="scene" target="history" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#bc8a49;fontSize=13;labelBackgroundColor=#ffffff;">
-          <mxGeometry as="geometry" relative="1" />
+        <mxCell id="scene_rejected" value="未确认，换线索" source="scene" target="history" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#bc8a49;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.22;entryX=0;entryY=0.23;fontColor=#996630;strokeWidth=1.6;horizontal=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1275" y="467.5" />
+              <mxPoint x="1275" y="1111.05" />
+            </Array>
+          </mxGeometry>
         </mxCell>
       </root>
     </mxGraphModel>

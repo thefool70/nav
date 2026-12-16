@@ -15,7 +15,6 @@ from robot_nav.navigation.exploration import (
     refresh_frontier_regions,
     wait_for_semantics_or_finish,
     continue_backtracking,
-    select_exploration_target,
     recover_backtrack_issue,
 )
 from robot_nav.interfaces.types import (
@@ -37,9 +36,9 @@ from robot_nav.navigation.scan import (
     continue_scanning,
     frontier_observation_points,
     unobserved_observation_points,
-    reset_scan_after_move,
     recover_scan_turn,
 )
+from robot_nav.navigation.scan_state import reset_scan_after_move
 from robot_nav.navigation.target_search import (
     recover_object_motion,
     continue_target_search,
@@ -102,13 +101,6 @@ def navigate(
         return continue_backtracking(frame, working_state,
             timings=timings, frontier_cache=frontier_cache,
         )
-    if working_state.phase is SearchPhase.EXPLORING:
-        return select_exploration_target(
-            frame,
-            working_state,
-            timings=timings, frontier_cache=frontier_cache,
-        )
-
     return continue_scanning(frame, working_state,
         timings=timings, frontier_cache=frontier_cache,
     )
@@ -116,17 +108,17 @@ def navigate(
 
 def receive_perception(
     state: SearchState, observed_views: Tuple[ObservationView, ...] = (),
-    *, pending: int, failed: int, pending_views: Tuple[ObservationView, ...],
+    *, pending: int, pending_views: Tuple[ObservationView, ...],
     clue: Optional[TargetClue] = None,
 ) -> SearchState:
-    """只有分析成功的新增覆盖进入 observed_views；采集覆盖仍保持待分析。"""
+    """检测完成的扫描视角才登记为已检查，刚提交的视角仍保持待检测。"""
     # 接收是增量归并；相同拍摄时刻的覆盖只登记一次，pending 不冒充已检查。
     timestamps = {view.timestamp_s for view in state.observed_views}
     return replace(
-        state, asynchronous_perception=True,
+        state,
         observed_views=state.observed_views + tuple(
             view for view in observed_views if view.timestamp_s not in timestamps),
-        pending_semantic_jobs=pending, failed_semantic_jobs=failed,
+        pending_semantic_jobs=pending,
         pending_observation_views=pending_views,
         active_target_clue=state.active_target_clue if clue is None else clue,
     )
@@ -175,17 +167,18 @@ def validation_error(
         return "frame.timestamp_s 必须为有限值"
     if not all(math.isfinite(value) for value in (frame.pose.x_m, frame.pose.y_m, frame.pose.yaw_rad)):
         return "frame.pose 必须为有限位姿"
-    for grid in (frame.obstacle_map, frame.visibility_map, frame.navigation_map):
-        if grid is None:
-            continue
-        if not math.isfinite(grid.resolution_m) or grid.resolution_m <= 0:
-            return "地图分辨率必须为正有限值"
-        if not all(math.isfinite(value) for value in (grid.origin.x_m, grid.origin.y_m, grid.origin.yaw_rad)):
-            return "地图原点必须为有限位姿"
-        if not grid.frame_id or grid.frame_id != frame.obstacle_map.frame_id:
-            return "地图必须使用同一非空坐标系"
-    if not math.isfinite(frame.navigation_clearance_m) or frame.navigation_clearance_m < 0:
+    grid = frame.obstacle_map
+    if not math.isfinite(grid.resolution_m) or grid.resolution_m <= 0:
+        return "地图分辨率必须为正有限值"
+    if not all(math.isfinite(value) for value in (grid.origin.x_m, grid.origin.y_m, grid.origin.yaw_rad)):
+        return "地图原点必须为有限位姿"
+    if not grid.frame_id:
+        return "地图坐标系不能为空"
+    if not math.isfinite(grid.clearance_m) or grid.clearance_m < 0:
         return "导航净空必须为非负有限米数"
+    rows = grid.occupancy
+    if not rows or not rows[0] or any(len(row) != len(rows[0]) for row in rows):
+        return "占用格网必须为非空矩形"
     if object_localization is not None and object_localization.target_world_xy is not None:
         if not all(math.isfinite(value) for value in object_localization.target_world_xy):
             return "物体定位结果包含非法世界坐标"

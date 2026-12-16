@@ -1,4 +1,4 @@
-"""通过 OpenAI/Anthropic-compatible API 提供语义搜索判断。"""
+"""通过 OpenAI/Anthropic 兼容接口确认机器人是否已进入目标场景。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import base64
 import json
 import math
 import struct
-import threading
 import time
 import zlib
 from dataclasses import asdict, dataclass, field, replace
@@ -16,23 +15,22 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from robot_nav.interfaces.types import SemanticAnalysis, SearchMode, TargetSearchGoal
-from robot_nav.perception.vlm_analysis import (
-    build_semantic_analysis_prompt,
-    parse_semantic_analysis_response,
-    semantic_analysis_schema,
+from robot_nav.interfaces.types import SceneConfirmation
+from robot_nav.perception.scene_confirmation import (
+    SCENE_CONFIRMATION_SCHEMA,
     VlmInputImage,
     VlmInteraction,
-    _extract_json_mapping,
+    parse_scene_confirmation,
+    scene_confirmation_prompt,
 )
 
 
 class _ModelRequestError(RuntimeError):
-    """模型服务的 HTTP 或连接故障，可记录为本次请求失败。"""
+    """模型服务的 HTTP 或连接故障。"""
 
 
 class OpenAIApiFormat(str, Enum):
-    """观察器支持的多模态请求格式。"""
+    """场景确认支持的多模态请求格式。"""
 
     CHAT_COMPLETIONS = "chat_completions"
     RESPONSES = "responses"
@@ -41,7 +39,7 @@ class OpenAIApiFormat(str, Enum):
 
 @dataclass(frozen=True)
 class OpenAICompatibleConfig:
-    """API 连接参数；endpoint_url 必须是完整接口地址。"""
+    """API 连接参数，endpoint_url 必须是完整接口地址。"""
 
     endpoint_url: str
     model: str
@@ -53,107 +51,80 @@ class OpenAICompatibleConfig:
     opencode_session_id: Optional[str] = None
 
 
-class OpenAICompatibleTargetObserver:
-    """为单张固定快照提供方向评分与目标框选或场景判断。"""
+def is_local_qwen(endpoint_url: str, model: str, api_format: str) -> bool:
+    """本机或经 SSH 转发的 Qwen 不发送云端凭据。"""
+    address = urlsplit(endpoint_url.strip())
+    return (model.strip().lower() == "qwen3.5:4b" and api_format == "chat_completions"
+            and address.scheme in ("http", "https")
+            and address.hostname in ("localhost", "127.0.0.1", "::1")
+            and address.path == "/v1/chat/completions")
+
+
+class OpenAICompatibleSceneObserver:
+    """停稳后由导航主线程调用，每轮环视合图对应一个请求编号。"""
 
     def __init__(
         self,
         config: OpenAICompatibleConfig,
-        on_vlm_interaction: Optional[
-            Callable[[VlmInteraction], None]
-        ] = None,
+        on_vlm_interaction: Optional[Callable[[VlmInteraction], None]] = None,
     ) -> None:
         _validate_config(config)
-        # 单图只输出一个分数与一个框，本地模型无需保留长回答额度。
         self._config = (replace(config, max_output_tokens=min(config.max_output_tokens, 128))
                         if config.model.strip().lower() == "qwen3.5:4b" else config)
         self._on_vlm_interaction = on_vlm_interaction
         self._interaction_index = 0
-        self._interaction_lock = threading.Lock()
-        self._request_lock = threading.Lock()
 
-    def analyze_view(
-        self, image: VlmInputImage, goal: TargetSearchGoal,
+    def confirm_scene(
+        self, image: VlmInputImage, scene: str,
         *, trace_context: Optional[Mapping[str, Any]] = None,
-    ) -> SemanticAnalysis:
-        """单张原图一次请求，同时给出方向分和目标框；快照关联不发送给模型。"""
-        prompt = build_semantic_analysis_prompt(goal.target_text, goal.search_mode, goal.object_classes)
-        task = "scene_confirmation" if goal.search_mode is SearchMode.SCENE else "semantic_analysis"
-        if goal.search_mode is SearchMode.SCENE:
-            prompt += " The numbered grid shows different directions from ONE stationary position. Consider all tiles together."
-        interaction = self._begin_interaction(task, prompt, image, context=trace_context)
+    ) -> SceneConfirmation:
+        """只发送场景名称和合图，视角与线索信息仅供复盘。"""
+        prompt = scene_confirmation_prompt(scene)
+        self._interaction_index += 1
+        interaction = VlmInteraction(
+            interaction_id=self._interaction_index,
+            phase="request",
+            endpoint_url=self._config.endpoint_url.strip(),
+            model=self._config.model.strip(),
+            api_format=self._config.api_format.value,
+            reasoning_effort=self._config.reasoning_effort,
+            max_output_tokens=self._config.max_output_tokens,
+            prompt=prompt,
+            image=image,
+            context=dict(trace_context or {}),
+            started_monotonic_s=time.monotonic(),
+        )
+        if self._on_vlm_interaction is not None:
+            self._on_vlm_interaction(interaction)
+
         assistant_text, response_json = "", ""
         try:
-            payload, response_json = self._request_model(prompt, image, goal.search_mode,
-                schema=semantic_analysis_schema(goal.search_mode, goal.object_classes))
-            assistant_text = self._response_text(payload)
-            parsed = parse_semantic_analysis_response(assistant_text, goal.search_mode, goal.object_classes)
+            response = self._request_model(prompt, image)
+            response_json = json.dumps(response, ensure_ascii=False, indent=2)
+            assistant_text = self._response_text(response)
+            parsed = parse_scene_confirmation(assistant_text)
         except (_ModelRequestError, OSError, ValueError) as exc:
-            self._finish_interaction(interaction, assistant_text, response_json, error=_exception_text(exc))
-            return SemanticAnalysis(None, detection_error=_failure_reason("单图分析失败", exc),
-                                    interaction_id=interaction.interaction_id)
+            detail = str(exc).strip() or type(exc).__name__
+            parsed = SceneConfirmation(found=None, error=f"环视场景确认失败：{detail}")
         result = replace(parsed, interaction_id=interaction.interaction_id)
-        self._finish_interaction(
-            interaction, assistant_text, response_json,
-            parsed_result=json.dumps(asdict(result), ensure_ascii=False), bbox_norm=result.bbox_norm,
-            error="; ".join(value for value in (result.detection_error, result.scoring_error) if value),
-        )
+        if self._on_vlm_interaction is not None:
+            self._on_vlm_interaction(replace(
+                interaction, phase="response", assistant_text=assistant_text,
+                response_json=response_json, parsed_result=json.dumps(asdict(result), ensure_ascii=False),
+                error=result.error, elapsed_s=time.monotonic() - interaction.started_monotonic_s,
+            ))
         return result
 
-    def generate_scene_objects(self, scene: str) -> Tuple[str, ...]:
-        """场景前处理的一次纯文本请求；重试与任务结束由启动层负责。"""
-        prompt = (
-            f'Scene: {json.dumps(scene, ensure_ascii=False)}. '
-            'List 3-5 distinctive, visually detectable object categories strongly associated with this scene. '
-            'Avoid generic tables or chairs. Use short English category names suitable for YOLOE. '
-            'Return JSON only: {"objects":["category one","category two","category three"]}.'
-        )
-        schema = {"type": "object", "properties": {"objects": {
-            "type": "array", "items": {"type": "string"}, "minItems": 3, "maxItems": 5}},
-            "required": ["objects"], "additionalProperties": False}
-        try:
-            payload, _ = self._request_model(prompt, None, SearchMode.OBJECT, schema=schema)
-            objects = _extract_json_mapping(self._response_text(payload)).get("objects")
-            if not isinstance(objects, list) or not 3 <= len(objects) <= 5:
-                raise ValueError("场景清单必须包含 3–5 个物体类别")
-            if any(not isinstance(item, str) or not item.strip() or len(item.strip()) > 80 for item in objects):
-                raise ValueError("场景清单包含无效类别名称")
-            classes = tuple(item.strip() for item in objects)
-            if len({item.casefold() for item in classes}) != len(classes):
-                raise ValueError("场景清单包含重复类别")
-            return classes
-        except (_ModelRequestError, OSError, ValueError) as exc:
-            raise RuntimeError(_failure_reason("场景物体清单生成失败", exc)) from exc
-
-    def _request_model(
-        self,
-        prompt: str,
-        image: Optional[VlmInputImage],
-        search_mode: SearchMode,
-        *, schema: Optional[Mapping[str, Any]] = None,
-    ) -> Tuple[Any, str]:
-        """发送带图请求，并保留未经提取的完整 JSON 回应。"""
-        image_url = _packed_rgb_to_png_data_url(image) if image is not None else None
+    def _request_model(self, prompt: str, image: VlmInputImage) -> Any:
+        """按所选 API 格式发送合图，保留完整 JSON 回应供 Rerun 查看。"""
+        image_url = _packed_rgb_to_png_data_url(image)
         if self._config.api_format is OpenAIApiFormat.CHAT_COMPLETIONS:
-            payload = _chat_completions_payload(self._config, prompt, image_url, search_mode, schema=schema)
+            payload = _chat_completions_payload(self._config, prompt, image_url)
         elif self._config.api_format is OpenAIApiFormat.RESPONSES:
             payload = _responses_payload(self._config, prompt, image_url)
         else:
-            payload = _anthropic_messages_payload(
-                self._config,
-                prompt,
-                image_url,
-            )
-
-        # 环视确认可与暂停前已发出的请求相遇；同一服务仍串行请求。
-        with self._request_lock:
-            response_payload = self._post_json(payload)
-        response_json = json.dumps(
-            response_payload,
-            ensure_ascii=False,
-            indent=2,
-        )
-        return response_payload, response_json
+            payload = _anthropic_messages_payload(self._config, prompt, image_url)
+        return self._post_json(payload)
 
     def _response_text(self, response_payload: Any) -> str:
         """从当前 API 格式的完整回应中读取 assistant 文本。"""
@@ -162,67 +133,6 @@ class OpenAICompatibleTargetObserver:
         if self._config.api_format is OpenAIApiFormat.RESPONSES:
             return _responses_text(response_payload)
         return _anthropic_messages_text(response_payload)
-
-    def _begin_interaction(
-        self,
-        task: str,
-        prompt: str,
-        image: VlmInputImage,
-        bbox_norm: Optional[Tuple[float, float, float, float]] = None,
-        *, context: Optional[Mapping[str, Any]] = None,
-    ) -> VlmInteraction:
-        """在请求发出前记录完整输入，使慢请求期间也能在 Rerun 查看。"""
-        with self._interaction_lock:
-            self._interaction_index += 1
-            interaction_id = self._interaction_index
-        interaction = VlmInteraction(
-            interaction_id=interaction_id,
-            phase="request",
-            task=task,
-            endpoint_url=self._config.endpoint_url.strip(),
-            model=self._config.model.strip(),
-            api_format=self._config.api_format.value,
-            reasoning_effort=self._config.reasoning_effort,
-            max_output_tokens=self._config.max_output_tokens,
-            prompt=prompt,
-            image=image,
-            bbox_norm=bbox_norm,
-            context=dict(context or {}),
-            started_monotonic_s=time.monotonic(),
-        )
-        self._emit_interaction(interaction)
-        return interaction
-
-    def _finish_interaction(
-        self,
-        interaction: VlmInteraction,
-        assistant_text: str,
-        response_json: str,
-        parsed_result: str = "",
-        bbox_norm: Optional[Tuple[float, float, float, float]] = None,
-        error: str = "",
-    ) -> None:
-        """把原始回应、解析结果或错误补到同一条交互记录。"""
-        if error:
-            print(f"VLM 请求 R{interaction.interaction_id:06d}（{interaction.task}）失败：{error}", flush=True)
-        self._emit_interaction(
-            replace(
-                interaction,
-                phase="response",
-                assistant_text=assistant_text,
-                response_json=response_json,
-                parsed_result=parsed_result,
-                bbox_norm=bbox_norm,
-                error=error,
-                elapsed_s=max(0.0, time.monotonic() - interaction.started_monotonic_s),
-            )
-        )
-
-    def _emit_interaction(self, interaction: VlmInteraction) -> None:
-        """可视化是旁路，记录失败不能影响模型和导航。"""
-        if self._on_vlm_interaction is None:
-            return
-        self._on_vlm_interaction(interaction)
 
     def _post_json(self, payload: Mapping[str, Any]) -> Any:
         """发送 JSON 请求并解析 JSON 回应。"""
@@ -263,9 +173,7 @@ class OpenAICompatibleTargetObserver:
 def _chat_completions_payload(
     config: OpenAICompatibleConfig,
     prompt: str,
-    image_url: Optional[str],
-    search_mode: SearchMode,
-    *, schema: Optional[Mapping[str, Any]] = None,
+    image_url: str,
 ) -> Mapping[str, Any]:
     """构造 Chat Completions 多模态请求。"""
     payload = {
@@ -275,10 +183,7 @@ def _chat_completions_payload(
                 "role": "user",
                 "content": [
                     {"type": "text", "text": prompt},
-                    *([{
-                        "type": "image_url",
-                        "image_url": {"url": image_url},
-                    }] if image_url is not None else []),
+                    {"type": "image_url", "image_url": {"url": image_url}},
                 ],
             }
         ],
@@ -293,8 +198,8 @@ def _chat_completions_payload(
         payload["temperature"] = 0
         payload["response_format"] = {
             "type": "json_schema",
-            "json_schema": {"name": "navigation_view", "strict": True,
-                            "schema": schema if schema is not None else semantic_analysis_schema(search_mode)},
+            "json_schema": {"name": "scene_confirmation", "strict": True,
+                            "schema": SCENE_CONFIRMATION_SCHEMA},
         }
         payload["max_tokens"] = config.max_output_tokens
     return payload
@@ -303,7 +208,7 @@ def _chat_completions_payload(
 def _responses_payload(
     config: OpenAICompatibleConfig,
     prompt: str,
-    image_url: Optional[str],
+    image_url: str,
 ) -> Mapping[str, Any]:
     """构造 Responses API 多模态请求。"""
     payload = {
@@ -313,7 +218,7 @@ def _responses_payload(
                 "role": "user",
                 "content": [
                     {"type": "input_text", "text": prompt},
-                    *([{"type": "input_image", "image_url": image_url}] if image_url is not None else []),
+                    {"type": "input_image", "image_url": image_url},
                 ],
             }
         ],
@@ -329,14 +234,10 @@ def _responses_payload(
 def _anthropic_messages_payload(
     config: OpenAICompatibleConfig,
     prompt: str,
-    image_url: Optional[str],
+    image_url: str,
 ) -> Mapping[str, Any]:
     """构造 Anthropic Messages 多模态请求，并显式关闭 thinking。"""
-    image_content = []
-    if image_url is not None:
-        media_type, image_base64 = _image_data_url_parts(image_url)
-        image_content = [{"type": "image", "source": {
-            "type": "base64", "media_type": media_type, "data": image_base64}}]
+    media_type, image_base64 = _image_data_url_parts(image_url)
     return {
         "model": config.model.strip(),
         "max_tokens": config.max_output_tokens,
@@ -345,7 +246,8 @@ def _anthropic_messages_payload(
             {
                 "role": "user",
                 "content": [
-                    *image_content,
+                    {"type": "image", "source": {
+                        "type": "base64", "media_type": media_type, "data": image_base64}},
                     {"type": "text", "text": prompt},
                 ],
             }
@@ -499,17 +401,9 @@ def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
 
 
-def _failure_reason(stage: str, exc: Exception) -> str:
-    detail = _exception_text(exc)
-    return f"{stage}：{detail[:240]}"
-
-
-def _exception_text(exc: Exception) -> str:
-    return str(exc).strip() or exc.__class__.__name__
-
-
 __all__ = [
     "OpenAIApiFormat",
     "OpenAICompatibleConfig",
-    "OpenAICompatibleTargetObserver",
+    "OpenAICompatibleSceneObserver",
+    "is_local_qwen",
 ]

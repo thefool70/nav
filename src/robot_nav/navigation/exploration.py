@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import replace, dataclass, field
-from typing import Optional, Tuple, Any, Mapping, Sequence, Set, Dict
+from typing import AbstractSet, Any, Dict, Mapping, Optional, Sequence, Set, Tuple
 
 from robot_nav.interfaces.geometry import wrap_angle, grid_cell_center_to_world, world_to_nearest_grid_cell
 from robot_nav.interfaces.types import (
@@ -18,6 +18,7 @@ from robot_nav.interfaces.types import (
     ActionExecutionResult,
     ActionOutcome,
     FrontierCandidate,
+    Grid,
     NavigationFrame,
     NavigationResult,
     NavigationStatus,
@@ -28,20 +29,18 @@ from robot_nav.interfaces.types import (
     NavigationAction,
     result,
     BlockedFrontierRegion,
-    FrontierScoreRequest,
     SearchDirectionState,
     FrontierRegion,
     ObstacleMap,
 )
+from robot_nav.navigation.scan_state import reset_scan_after_move, scan_coverage_details
 from robot_nav.recording.timing import TimingSpans, measure_stage
 
 
 BACKTRACK_ARRIVAL_M = 0.25
 # 格坐标始终按 (row, col)；世界坐标转换集中在 interfaces/geometry.py。
 Cell = Tuple[int, int]
-GridValues = Tuple[Tuple[Optional[float], ...], ...]
 PATH_DISTANCE_SCORE_WEIGHT = 0.05
-SEMANTIC_SCORE_WEIGHT = 1.5
 FRONTIER_CLEARANCE_SEARCH_M = 0.75
 FRONTIER_FRAGMENT_GAP_M = 0.30
 MAX_UNKNOWN_HOLE_AREA_M2 = 0.05
@@ -87,48 +86,19 @@ def select_exploration_target(
     )
     if not any(item.deferred_order is None for item in frontiers.candidates):
         # 旧方向属于原父节点；先沿分支回去，再按保存顺序恢复。
-        _, deferred = _rank_frontier_directions(frontiers.candidates, None)
+        _, deferred = _rank_frontier_directions(frontiers.candidates)
         return begin_backtracking(frame, explored_state, deferred,
             timings=timings,
         )
     return _select_new_frontiers(frame, explored_state, frontiers.candidates, timings=timings)
 
 
-def complete_frontier_selection(
-    frame: NavigationFrame, state: SearchState, request: FrontierScoreRequest,
-    scores: Mapping[str, float], *, timings: Optional[TimingSpans] = None,
-) -> NavigationResult:
-    """用已有分数完成同帧候选选择；直接记录新移动，不重复区域关联和行为分派。"""
-    with measure_stage(timings, "frontier.select_rank"):
-        ranked_new, _ = _rank_frontier_directions(request.candidates, scores)
-    with measure_stage(timings, "frontier.commit"):
-        return commit_frontier_move(frame, state, ranked_new + request.deferred, ranked_new, scores)
-
-
 def _select_new_frontiers(frame, state, candidates, *, timings):
-    """有新候选时只走这一条路径：几何排序 → 按需查询缓存 → 提交。"""
+    """按新方向的边界跨度与路径距离选点，其余新方向按同一顺序暂存。"""
     with measure_stage(timings, "frontier.select_rank"):
-        ranked_new, deferred = _rank_frontier_directions(candidates, None)
-    candidates = ranked_new + deferred
-    if len(ranked_new) > 1 and (state.scan_views or state.asynchronous_perception):
-        return result(
-            NavigationStatus.NEEDS_FRONTIER_SCORES,
-            replace(state, phase=SearchPhase.EXPLORING),
-            "frontier.score", "只对新 Frontier 评分，旧方向保持暂存顺序。",
-            details={
-                "frontier_selection_source": "new",
-                "new_frontier_count": len(ranked_new),
-                "deferred_frontier_count": len(deferred),
-                "candidate_count": len(candidates),
-                "frontier_candidates": tuple(frontier_candidate_debug(item) for item in candidates),
-            },
-            frontier_score_request=FrontierScoreRequest(ranked_new, deferred),
-        )
-
+        ranked_new, deferred = _rank_frontier_directions(candidates)
     with measure_stage(timings, "frontier.commit"):
-        return commit_frontier_move(
-            frame, state, candidates, ranked_new, None,
-        )
+        return commit_frontier_move(frame, state, ranked_new + deferred, ranked_new)
 
 
 def commit_frontier_move(
@@ -136,7 +106,6 @@ def commit_frontier_move(
     state: SearchState,
     candidates: Tuple[FrontierCandidate, ...],
     ranked_new: Tuple[FrontierCandidate, ...],
-    frontier_scores: Optional[Mapping[str, float]],
     *,
     parent_node_id: Optional[str] = None,
 ) -> NavigationResult:
@@ -151,8 +120,6 @@ def commit_frontier_move(
         destination_world_xy=destination,
         heading_world_rad=wrap_angle(selected.heading_world_rad),
     )
-    from robot_nav.navigation.scan import reset_scan_after_move, scan_coverage_details
-
     next_state = reset_scan_after_move(replace(
         state,
         observation_history=state.observation_history + (node,),
@@ -190,14 +157,7 @@ def commit_frontier_move(
             "parent_node_id": parent_node_id,
             "candidate_count": len(candidates),
             "candidate_score": selected.score,
-            "frontier_scoring_skipped": frontier_scores is None,
-            "frontier_scoring_skip_reason": (
-                "restore_deferred" if not ranked_new
-                else "single_new_candidate" if len(ranked_new) == 1
-                else "no_new_scan_images" if not state.scan_views else None
-            ),
             "frontier_path_distance_weight": PATH_DISTANCE_SCORE_WEIGHT,
-            "frontier_semantic_score_weight": SEMANTIC_SCORE_WEIGHT,
             "frontier_candidates": tuple(frontier_candidate_debug(candidate) for candidate in candidates),
             "destination_world_xy": destination,
         },
@@ -235,8 +195,6 @@ def begin_backtracking(
     timings: Optional[TimingSpans] = None,
 ) -> NavigationResult:
     """只返回栈顶节点；到达且没有剩余方向才出栈，继续返回上一层。"""
-    from robot_nav.navigation.scan import reset_scan_after_move
-
     working_state = replace(reset_scan_after_move(state), active_frontier_id=None)
     nodes = {node.node_id: node for node in working_state.observation_history}
     while working_state.branch_node_ids:
@@ -313,7 +271,7 @@ def resume_pending_direction(
         candidate for candidate in candidates if candidate.candidate_id != selected.candidate_id
     )
     return commit_frontier_move(
-        frame, state, ordered, (), None, parent_node_id=node.node_id,
+        frame, state, ordered, (), parent_node_id=node.node_id,
     )
 
 
@@ -329,8 +287,6 @@ def recover_backtrack_issue(
     rejected_path_world_xy: Tuple[Tuple[float, float], ...] = (),
 ) -> NavigationResult:
     """返回动作已结束但未完成：跳过失败节点，释放其暂存方向，从实际位置重新检查。"""
-    from robot_nav.navigation.scan import reset_scan_after_move
-
     node_index = next(index for index, node in enumerate(state.observation_history)
                       if node.node_id == state.backtrack_node_id)
     node = state.observation_history[node_index]
@@ -373,8 +329,6 @@ def recover_frontier_motion(
     state: SearchState, action: NavigationAction, execution: ActionExecutionResult,
 ) -> Optional[NavigationResult]:
     """一次解释探索失败：停滞保留实际位置；普通失败排除目标；路径问题屏蔽整片边界。"""
-    from robot_nav.navigation.scan import reset_scan_after_move
-
     stalled = execution.outcome is ActionOutcome.STALLED
     if stalled and state.phase is not SearchPhase.SCANNING:
         return None
@@ -432,15 +386,11 @@ def wait_for_semantics_or_finish(state: SearchState) -> NavigationResult:
         "perception.wait" if pending else "explore.exhausted",
         (
             f"没有剩余有效探索方向，保持当前位置等待 {pending} 项视觉工作。"
-            if pending else (
-                "当前分支已退完，视觉队列已处理完，没有剩余有效探索方向。"
-                + (f"其中 {state.failed_semantic_jobs} 批检测失败，未完成全部图像检查。"
-                   if state.failed_semantic_jobs else "")
-            )
+            if pending else "当前分支已退完，视觉队列已处理完，没有剩余有效探索方向。"
         ),
         details={
             "blocked_frontier_region_count": len(state.blocked_frontier_regions),
-            "pending_semantic_jobs": pending, "failed_semantic_jobs": state.failed_semantic_jobs,
+            "pending_semantic_jobs": pending,
         },
     )
 
@@ -491,13 +441,8 @@ def refresh_frontier_regions(
             cache=frontier_cache, timings=timings,
         )
     with measure_stage(timings, "frontier.match_regions"):
-        candidates = extraction.candidates
-        candidates, blocked_regions = filter_blocked_frontier_regions(
-            frame.obstacle_map, candidates, state.blocked_frontier_regions,
-        )
-        candidates, regions, next_id = match_frontier_regions(
-            frame.obstacle_map, candidates, state.frontier_regions,
-            state.next_frontier_region_id,
+        candidates, regions, next_id, blocked_regions = match_frontier_regions(
+            frame.obstacle_map, extraction.candidates, state,
         )
     active_id = state.active_frontier_id
     if not any(region.region_id == active_id for region in regions):
@@ -528,10 +473,6 @@ def frontier_candidate_debug(candidate: FrontierCandidate) -> Mapping[str, Any]:
         "frontier_span_m": candidate.frontier_span_m,
         "path_distance_m": candidate.path_distance_m,
         "distance_penalty": distance_penalty,
-        "semantic_score": candidate.semantic_score,
-        "semantic_bonus": (
-            candidate.score - candidate.frontier_span_m + distance_penalty
-        ),
         "deferred_order": candidate.deferred_order,
         "score": candidate.score,
     }
@@ -581,14 +522,18 @@ def filter_blocked_frontier_regions(
 def match_frontier_regions(
     obstacle_map: ObstacleMap,
     candidates: Tuple[FrontierCandidate, ...],
-    previous: Tuple[FrontierRegion, ...],
-    next_region_id: int,
-) -> Tuple[Tuple[FrontierCandidate, ...], Tuple[FrontierRegion, ...], int]:
-    """按世界边界重叠关联区域；分裂时最大重叠部分继承 ID，其余分配新 ID。
+    state: SearchState,
+) -> Tuple[Tuple[FrontierCandidate, ...], Tuple[FrontierRegion, ...], int, Tuple[BlockedFrontierRegion, ...]]:
+    """过滤受阻边界，再按世界边界重叠关联区域。
 
-    允许边界在自由格内移动一个栅格，但不跨越已知障碍。分裂出的旧方向继承暂存
-    顺序，合并时保留重叠旧方向中最先应恢复的顺序；消失的区域不再参与移动。
+    允许边界在自由格内移动一个栅格，但不跨越已知障碍。分裂时最大重叠部分继承 ID，
+    其他子区域继承暂存顺序。合并时保留重叠旧方向中最先应恢复的顺序。
     """
+    candidates, blocked_regions = filter_blocked_frontier_regions(
+        obstacle_map, candidates, state.blocked_frontier_regions,
+    )
+    previous = state.frontier_regions
+    next_region_id = state.next_frontier_region_id
     old_boundaries = [
         _boundary_cells_and_neighborhood(obstacle_map, region.boundary_world_xy)
         for region in previous
@@ -634,7 +579,7 @@ def match_frontier_regions(
             ),
             deferred_order=deferred_order,
         ))
-    return tuple(updated), tuple(regions), next_region_id
+    return tuple(updated), tuple(regions), next_region_id, blocked_regions
 
 
 def defer_unselected_frontiers(
@@ -643,7 +588,7 @@ def defer_unselected_frontiers(
     selected_id: str,
     observation_index: int,
 ) -> Tuple[FrontierRegion, ...]:
-    """选定一次移动后，按本轮评分顺序暂存其他新方向；旧方向保持原顺序。"""
+    """选定一次移动后，按几何排名暂存其他新方向，旧方向保持原顺序。"""
     orders = {
         candidate.candidate_id: (observation_index, rank)
         for rank, candidate in enumerate(new_candidates)
@@ -679,7 +624,6 @@ def extract_frame_frontiers(
     result = extract_frontiers(
         frame.obstacle_map, frame.pose,
         excluded_world_xy=excluded_points,
-        visibility_map=frame.visibility_map,
         timings=timings,
     )
     if use_cache:
@@ -692,32 +636,20 @@ def extract_frontiers(
     pose: Pose2D,
     excluded_world_xy: Sequence[Tuple[float, float]] = (),
     *,
-    visibility_map: Optional[ObstacleMap] = None,
     timings: Optional[TimingSpans] = None,
 ) -> FrontierExtraction:
-    """生成边界与几何候选；区域关联后的新旧分层和语义排序由选点入口负责。"""
-    with measure_stage(timings, "frontier.prepare"):
-        grid = _normalize_grid(obstacle_map)
-        resolution = _positive_finite(obstacle_map.resolution_m, "resolution_m")
-        excluded_points = _normalize_points(excluded_world_xy)
-
-        free_cells = _free_cells(grid)
-        if not free_cells:
-            return FrontierExtraction()
-
-    with measure_stage(timings, "frontier.reachable_distances"):
-        requested_seed = world_to_nearest_grid_cell(
-            (pose.x_m, pose.y_m), obstacle_map
-        )
-        seed = _nearest_free_cell(requested_seed, free_cells)
-        reachable_distance = _reachable_free_distances(seed, free_cells)
-        reachable_cells = set(reachable_distance)
+    """生成完整边界与移动候选，关联区域后再区分新方向和暂存方向。"""
+    resolution = _positive_finite(obstacle_map.resolution_m, "resolution_m")
+    excluded_points = _normalize_points(excluded_world_xy)
+    reachable_distance = reachable_free_distances(obstacle_map, pose, timings=timings)
+    if not reachable_distance:
+        return FrontierExtraction()
+    reachable_cells = reachable_distance.keys()
     with measure_stage(timings, "frontier.boundary_and_holes"):
-        frontier_cells = _find_frontier_cells(grid, reachable_cells)
+        frontier_cells = _find_frontier_cells(obstacle_map.occupancy, reachable_cells)
         original_frontier_count = len(frontier_cells)
         frontier_cells, ignored_unknown, hole_sizes, filter_applied = _filter_frontier_holes(
-            obstacle_map, visibility_map, grid, reachable_cells, frontier_cells,
-            resolution, MAX_UNKNOWN_HOLE_AREA_M2,
+            obstacle_map, frontier_cells,
         )
 
     with measure_stage(timings, "frontier.cluster"):
@@ -728,14 +660,14 @@ def extract_frontiers(
         candidate_groups = tuple(
             component
             for component in _merge_frontier_fragments(
-                frontier_cells, grid, resolution, ignored_unknown, free_cells,
+                frontier_cells, obstacle_map.occupancy, resolution, ignored_unknown, reachable_cells,
             )
             if _frontier_span_m(component, resolution) >= MIN_FRONTIER_SPAN_M
         )
 
     with measure_stage(timings, "frontier.representatives_and_rank"):
         candidates = _build_frontier_candidates(
-            obstacle_map, pose, grid, candidate_groups, reachable_distance,
+            obstacle_map, pose, candidate_groups, reachable_distance,
             resolution, MIN_FRONTIER_GOAL_DISTANCE_M, excluded_points, clearance_search_steps,
         )
 
@@ -749,62 +681,48 @@ def extract_frontiers(
 
 
 def reachable_free_distances(
-    obstacle_map: ObstacleMap,
-    pose: Pose2D,
-    *,
-    clearance_m: float = 0.0,
+    obstacle_map: ObstacleMap, pose: Pose2D, *, timings: Optional[TimingSpans] = None,
 ) -> Dict[Cell, int]:
-    """返回可达自由格到机器人所在自由区起点的步数；原始地图可指定净空半径。"""
-    grid = _normalize_grid(obstacle_map)
-    resolution = _positive_finite(obstacle_map.resolution_m, "resolution_m")
-    clearance_m = _non_negative_finite(clearance_m, "clearance_m")
-    free_cells = _free_cells(grid)
-    if clearance_m > 0.0:
-        steps = int(math.ceil(clearance_m / resolution))
-        offsets = tuple(
-            (dr, dc) for dr in range(-steps, steps + 1) for dc in range(-steps, steps + 1)
-            if math.hypot(dr, dc) * resolution <= clearance_m
-        )
-        for row, values in enumerate(grid):
-            for col, value in enumerate(values):
-                if value is not None and value > 0.5:
-                    for dr, dc in offsets:
-                        free_cells.discard((row + dr, col + dc))
-    if not free_cells:
-        return {}
+    """前沿和停靠共用满足车身净空的自由区，返回四邻接 BFS 的最短步数。"""
+    with measure_stage(timings, "frontier.prepare"):
+        free_cells = _free_cells(obstacle_map)
+        if not free_cells:
+            return {}
 
-    requested_seed = world_to_nearest_grid_cell(
-        (pose.x_m, pose.y_m), obstacle_map
-    )
-    seed = _nearest_free_cell(requested_seed, free_cells)
-    return _reachable_free_distances(seed, free_cells)
+    with measure_stage(timings, "frontier.reachable_distances"):
+        requested = world_to_nearest_grid_cell((pose.x_m, pose.y_m), obstacle_map)
+        seed = _nearest_free_cell(requested, free_cells)
+        distances = {seed: 0}
+        queue = deque([seed])
+        while queue:
+            row, col = queue.popleft()
+            for neighbor in _four_neighbors(row, col):
+                if neighbor in free_cells and neighbor not in distances:
+                    distances[neighbor] = distances[(row, col)] + 1
+                    queue.append(neighbor)
+    return distances
 
 
 # 内部排序、边界与栅格计算
 
 
+def _frontier_rank_key(candidate: FrontierCandidate) -> Tuple[float, float, str]:
+    """几何分高的优先，同分先走短路径，最后按当前候选 ID 确定顺序。"""
+    return -candidate.score, candidate.path_distance_m, candidate.candidate_id
+
+
 def _rank_frontier_directions(
     candidates: Tuple[FrontierCandidate, ...],
-    scores: Optional[Mapping[str, float]],
 ) -> Tuple[Tuple[FrontierCandidate, ...], Tuple[FrontierCandidate, ...]]:
-    """给新候选加语义分；暂存方向只恢复原顺序。分别返回新候选与暂存候选。"""
+    """新方向按几何分排序，暂存方向先恢复最近节点，再按该节点的原排名。"""
     new, deferred = [], []
-    scores = scores or {}
     for candidate in candidates:
-        if candidate.deferred_order is not None:
+        if candidate.deferred_order is None:
+            new.append(candidate)
+        else:
             deferred.append(candidate)
-            continue
-        semantic_score = scores.get(candidate.candidate_id)
-        # 缺分不扣分；0.5 为中性，VLM 只调整已有几何候选的排序。
-        bonus = (
-            0.0 if semantic_score is None
-            else SEMANTIC_SCORE_WEIGHT * (2.0 * semantic_score - 1.0)
-        )
-        new.append(replace(
-            candidate, semantic_score=semantic_score, score=candidate.score + bonus,
-        ))
-    new.sort(key=lambda item: (-item.score, item.path_distance_m, item.candidate_id))
-    # 暂存节点后进先出，同一节点沿用原排名，新的模型分数不能插队。
+    # 区域关联更新了 ID，同分候选在此按区域 ID 重新确定顺序。
+    new.sort(key=_frontier_rank_key)
     deferred.sort(key=lambda item: (
         -item.deferred_order[0], item.deferred_order[1], item.candidate_id,
     ))
@@ -816,16 +734,15 @@ def _boundary_cells_and_neighborhood(
     boundary_world_xy: Tuple[Tuple[float, float], ...],
 ) -> Tuple[Set[Tuple[int, int]], Set[Tuple[int, int]]]:
     """把世界边界投到当前地图，并沿自由格扩展一格，供关联与屏蔽共用。"""
-    grid = obstacle_map.occupancy
-    height, width = len(grid), len(grid[0])
+    height, width = len(obstacle_map.occupancy), len(obstacle_map.occupancy[0])
     cells = {world_to_nearest_grid_cell(point, obstacle_map) for point in boundary_world_xy}
     neighborhood = set()
     for row, col in cells:
-        if not _is_free_grid_cell(grid, row, col, height, width):
+        if not _is_free_grid_cell(obstacle_map, row, col, height, width):
             continue
         neighborhood.add((row, col))
         for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            if _is_free_grid_cell(grid, row + dr, col + dc, height, width):
+            if _is_free_grid_cell(obstacle_map, row + dr, col + dc, height, width):
                 neighborhood.add((row + dr, col + dc))
     return cells, neighborhood
 
@@ -849,44 +766,38 @@ def _inherited_deferred_order(
     return min(orders, key=lambda order: (-order[0], order[1])) if orders else None
 
 
-def _is_free_grid_cell(grid, row: int, col: int, height: int, width: int) -> bool:
-    return (
-        0 <= row < height and 0 <= col < width
-        and grid[row][col] is not None and grid[row][col] <= 0.5
-    )
+def _is_free_grid_cell(grid: ObstacleMap, row: int, col: int, height: int, width: int) -> bool:
+    if not (0 <= row < height and 0 <= col < width):
+        return False
+    value = grid.exploration_value(row, col)
+    return value is not None and value <= 0.5
 
 
-def _filter_frontier_holes(
-    obstacle_map, visibility_map, grid, reachable_cells, frontier_cells, resolution, hole_area_limit,
-):
-    """在同格网原始图中过滤封闭小孔洞，返回边界、忽略格、孔洞大小及启用标志。"""
-    # 未膨胀图与探索图同格网时才分类，避免膨胀切断未知区域后误判为小孔洞。
-    if (
-        visibility_map is None or hole_area_limit <= 0.0
-        or visibility_map.frame_id != obstacle_map.frame_id
-        or visibility_map.origin != obstacle_map.origin
-        or visibility_map.resolution_m != obstacle_map.resolution_m
-        or len(visibility_map.occupancy) != len(grid)
-        or any(len(row) != len(grid[0]) for row in visibility_map.occupancy)
-    ):
+def _filter_frontier_holes(obstacle_map: ObstacleMap, frontier_cells: Set[Cell]):
+    """只过滤激光射线间的小孔洞，按膨胀前的原始占用判断连通性。"""
+    if not obstacle_map.from_laser_scan:
         return frontier_cells, set(), (), False
-    raw_grid = _normalize_grid(visibility_map)
+    grid = obstacle_map.occupancy
+    height, width = len(grid), len(grid[0])
     seeds = {
-        neighbor for row, col in frontier_cells
-        for neighbor in _eight_neighbors(row, col)
-        if 0 <= neighbor[0] < len(grid) and 0 <= neighbor[1] < len(grid[0])
-        and grid[neighbor[0]][neighbor[1]] is None
+        (r, c) for row, col in frontier_cells
+        for r, c in _eight_neighbors(row, col)
+        if 0 <= r < height and 0 <= c < width and grid[r][c] is None
     }
-    ignored_unknown, hole_sizes = _small_unknown_holes(raw_grid, seeds, resolution, hole_area_limit)
-    frontier_cells = _find_frontier_cells(grid, reachable_cells, ignored_unknown)
+    ignored_unknown, hole_sizes = _small_unknown_holes(
+        grid, seeds, obstacle_map.resolution_m, MAX_UNKNOWN_HOLE_AREA_M2,
+    )
+    if ignored_unknown:
+        # 忽略孔洞只会删去原边界中的格子，无需重查整个可达区。
+        frontier_cells = _find_frontier_cells(grid, frontier_cells, ignored_unknown)
     return frontier_cells, ignored_unknown, hole_sizes, True
 
 
 def _build_frontier_candidates(
-    obstacle_map, pose, grid, candidate_groups, reachable_distance,
+    obstacle_map, pose, candidate_groups, reachable_distance,
     resolution, minimum_distance, excluded_points, clearance_search_steps,
 ):
-    """每片边界选可用代表点并计算几何分；不修改区域历史、不读取模型分数。"""
+    """每片边界选可用代表点，按跨度减去路径距离惩罚计算优先级。"""
     excluded_radius = max(0.4, 2.0 * resolution)
     candidates = []
     for cells in candidate_groups:
@@ -905,7 +816,7 @@ def _build_frontier_candidates(
         # 每片边界只选一个移动代表点，完整边界仍保留给覆盖判断与跨帧关联。
         row, col = _safest_frontier_cell(
             eligible_cells,
-            grid,
+            obstacle_map,
             reachable_distance,
             clearance_search_steps,
         )
@@ -930,18 +841,12 @@ def _build_frontier_candidates(
             )
         )
 
-    candidates.sort(
-        key=lambda candidate: (
-            -candidate.score,
-            candidate.path_distance_m,
-            candidate.candidate_id,
-        )
-    )
+    candidates.sort(key=_frontier_rank_key)
     return candidates
 
 
 def _small_unknown_holes(
-    grid: GridValues, seeds: Set[Cell], resolution_m: float, max_area_m2: float,
+    grid: Grid, seeds: Set[Cell], resolution_m: float, max_area_m2: float,
 ) -> Tuple[Set[Cell], Tuple[int, ...]]:
     """只从候选邻接未知格开始八邻接搜索；超面积或连到图边即保留，不遍历整片外部未知区。"""
     height, width = len(grid), len(grid[0])
@@ -949,7 +854,7 @@ def _small_unknown_holes(
     ignored, preserved = set(), set()
     sizes = []
     for seed in sorted(seeds):
-        if seed in ignored or seed in preserved or grid[seed[0]][seed[1]] is not None:
+        if seed in ignored or seed in preserved:
             continue
         component = {seed}
         queue = deque([seed])
@@ -980,10 +885,10 @@ def _small_unknown_holes(
 
 
 def _merge_frontier_fragments(
-    cells: Set[Cell], grid: GridValues, resolution: float,
-    ignored_unknown: Set[Cell], free: Set[Cell],
+    cells: Set[Cell], grid: Grid, resolution: float,
+    ignored_unknown: Set[Cell], reachable: AbstractSet[Cell],
 ) -> Tuple[Set[Cell], ...]:
-    """复用本帧自由格，合并未知侧朝向相近且自由区短路径不超过 0.30 m 的断段。"""
+    """复用本帧可达格，合并未知侧朝向相近且自由区短路径不超过 0.30 m 的断段。"""
     components = _connected_components(cells)
     owners = {cell: index for index, part in enumerate(components) for cell in part}
     normals = tuple(_unknown_side_normal(part, grid, ignored_unknown) for part in components)
@@ -1002,7 +907,7 @@ def _merge_frontier_fragments(
             if distance >= steps:
                 continue
             for neighbor in _four_neighbors(*cell):
-                if neighbor in free and neighbor not in visited:
+                if neighbor in reachable and neighbor not in visited:
                     visited.add(neighbor)
                     queue.append((neighbor, distance + 1))
 
@@ -1022,7 +927,7 @@ def _merge_frontier_fragments(
 
 
 def _unknown_side_normal(
-    component: Set[Cell], grid: GridValues, ignored_unknown: Set[Cell],
+    component: Set[Cell], grid: Grid, ignored_unknown: Set[Cell],
 ) -> Tuple[float, float]:
     """用邻接未知格方向的均值区分边界朝向；方向不明确时不跨断口合并。"""
     dr_sum = dc_sum = 0
@@ -1049,26 +954,16 @@ def _frontier_span_m(component: Set[Cell], resolution_m: float) -> float:
     ) * resolution_m
 
 
-def _normalize_grid(obstacle_map: ObstacleMap) -> GridValues:
-    """校验并冻结矩形占用栅格。"""
-    rows = tuple(tuple(row) for row in obstacle_map.occupancy)
-    if not rows or not rows[0] or any(len(row) != len(rows[0]) for row in rows):
-        raise ValueError("occupancy must be a non-empty rectangular grid")
-    # 扩图后大量行全为未知；先用元组计数跳过，避免逐格执行 Python 判断。
-    if any(value is not None and not math.isfinite(value)
-           for row in rows if row.count(None) != len(row) for value in row):
-        raise ValueError("occupancy values must be finite numbers or None")
-    return rows
-
-
-def _free_cells(grid: GridValues) -> Set[Cell]:
-    """返回占据图中的全部已知自由格。"""
+def _free_cells(grid: ObstacleMap) -> Set[Cell]:
+    """筛选已知且能容纳车身的自由格。"""
+    blocked = grid.clearance_mask
     return {
         (row, col)
-        for row, values in enumerate(grid)
+        for row, values in enumerate(grid.occupancy)
         if values.count(None) != len(values)
         for col, value in enumerate(values)
         if value is not None and value <= 0.5
+        and (not blocked or not blocked[row][col])
     }
 
 
@@ -1085,24 +980,8 @@ def _nearest_free_cell(requested: Cell, free_cells: Set[Cell]) -> Cell:
     )
 
 
-def _reachable_free_distances(
-    seed: Cell,
-    free_cells: Set[Cell],
-) -> Dict[Cell, int]:
-    """用四邻接 BFS 返回当前有效地图中全部可达自由格步数。"""
-    distances = {seed: 0}
-    queue = deque([seed])
-    while queue:
-        row, col = queue.popleft()
-        for neighbor in _four_neighbors(row, col):
-            if neighbor in free_cells and neighbor not in distances:
-                distances[neighbor] = distances[(row, col)] + 1
-                queue.append(neighbor)
-    return distances
-
-
 def _find_frontier_cells(
-    grid: GridValues, reachable: Set[Cell], ignored_unknown: Optional[Set[Cell]] = None,
+    grid: Grid, reachable: AbstractSet[Cell], ignored_unknown: Optional[Set[Cell]] = None,
 ) -> Set[Cell]:
     """返回八邻域接触未知格的可达自由格。"""
     height, width = len(grid), len(grid[0])
@@ -1141,7 +1020,7 @@ def _connected_components(cells: Set[Cell]) -> Tuple[Set[Cell], ...]:
 
 def _safest_frontier_cell(
     component: Set[Cell],
-    grid: GridValues,
+    grid: ObstacleMap,
     reachable_distance: Mapping[Cell, int],
     clearance_search_steps: int,
 ) -> Cell:
@@ -1165,12 +1044,12 @@ def _safest_frontier_cell(
 
 def _occupied_clearance_score(
     cell: Cell,
-    grid: GridValues,
+    grid: ObstacleMap,
     search_steps: int,
 ) -> int:
     """返回到最近占据格的平方格距，搜索范围外统一视为更安全。"""
     row, col = cell
-    height, width = len(grid), len(grid[0])
+    height, width = len(grid.occupancy), len(grid.occupancy[0])
     maximum_distance_squared = search_steps * search_steps
     nearest_distance_squared = (search_steps + 1) ** 2
     for near_row in range(
@@ -1181,7 +1060,7 @@ def _occupied_clearance_score(
             max(0, col - search_steps),
             min(width, col + search_steps + 1),
         ):
-            value = grid[near_row][near_col]
+            value = grid.exploration_value(near_row, near_col)
             if value is None or value <= 0.5:
                 continue
             distance_squared = (near_row - row) ** 2 + (near_col - col) ** 2
@@ -1228,10 +1107,4 @@ def _eight_neighbors(row: int, col: int) -> Tuple[Cell, ...]:
 def _positive_finite(value: float, name: str) -> float:
     if not math.isfinite(value) or float(value) <= 0.0:
         raise ValueError(f"{name} must be positive and finite")
-    return float(value)
-
-
-def _non_negative_finite(value: float, name: str) -> float:
-    if not math.isfinite(value) or float(value) < 0.0:
-        raise ValueError(f"{name} must be non-negative and finite")
     return float(value)

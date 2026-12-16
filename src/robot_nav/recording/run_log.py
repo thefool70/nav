@@ -15,21 +15,20 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Mapping, Optional, TextIO, Tuple
 
-from robot_nav.interfaces.geometry import action_command, world_to_nearest_grid_cell
+from robot_nav.interfaces.geometry import (
+    action_command, camera_world_position, robot_point_to_world, world_to_nearest_grid_cell,
+)
 from robot_nav.interfaces.types import (
     NavigationResult,
     NavigationStatus,
     NavigationFrame,
     ObservationNode,
     ObservationView,
-    ObstacleMap,
     Pose2D,
     RelativePoseCommand,
     SearchDirectionState,
     SearchState,
-    TargetObservation,
 )
-from robot_nav.navigation.scan import camera_world_position
 from robot_nav.recording.timing import measure_stage
 
 
@@ -80,7 +79,6 @@ class NavigationRunLogger:
         self,
         cycle_index: int,
         frame: NavigationFrame,
-        observation: Optional[TargetObservation],
         result: NavigationResult,
     ) -> None:
         """保存发送命令前的输入、算法决定和关键中间结果。"""
@@ -92,7 +90,6 @@ class NavigationRunLogger:
             pose=_pose_summary(frame.pose),
             obstacle_map=_map_summary(frame),
             camera=_camera_summary(frame),
-            observation=_observation_summary(observation),
             result=_result_summary(result, frame.pose),
         )
 
@@ -186,7 +183,7 @@ def report_cycle_decision(frame, decision, started, timings, *, on_cycle, on_tim
     """执行运动前的决策回调并汇总本周期计时；不包含运动耗时。"""
     with measure_stage(timings, "cycle.callbacks"):
         if on_cycle is not None:
-            on_cycle(frame, None, decision)
+            on_cycle(frame, decision)
     if on_timing is not None:
         ended = monotonic()
         on_timing({
@@ -199,16 +196,16 @@ def report_cycle_decision(frame, decision, started, timings, *, on_cycle, on_tim
         })
 
 
-def record_decision(frame, observation, result, *, on_cycle, debug_frontier,
+def record_decision(frame, result, *, on_cycle, debug_frontier,
                     run_logger, cycle_index):
     """按固定顺序记录决策、更新显示、输出候选，再保存各步骤耗时。"""
     timings = [] if run_logger is not None else None
     if run_logger is not None:
         with measure_stage(timings, "callback.decision_log"):
-            run_logger.log_cycle_decision(cycle_index, frame, observation, result)
+            run_logger.log_cycle_decision(cycle_index, frame, result)
     with measure_stage(timings, "callback.visualization_and_debug"):
         if on_cycle is not None:
-            on_cycle(frame, observation, result)
+            on_cycle(frame, result)
         if debug_frontier:
             _print_frontier_debug(frame, result)
     if run_logger is not None:
@@ -270,7 +267,6 @@ def _print_frontier_debug(frame, result: NavigationResult) -> None:
         return
 
     path_weight = result.debug.details["frontier_path_distance_weight"]
-    semantic_weight = result.debug.details["frontier_semantic_score_weight"]
     print(
         "[Frontier] "
         f"stage={stage}，"
@@ -282,15 +278,9 @@ def _print_frontier_debug(frame, result: NavigationResult) -> None:
     )
     if stage == "backtrack.resume":
         print(f"[Frontier] 已到达父节点={details['parent_node_id']}，恢复该节点暂存方向。")
-    print(
-        "[Frontier] score = 前沿跨度 "
-        f"- {path_weight:.2f}×路径距离 + 语义奖励（仅用于新方向排序）；"
-        f"语义奖励 = {semantic_weight:.2f}×(2×VLM分数-1)"
-    )
+    print(f"[Frontier] 新方向得分 = 前沿跨度 - {path_weight:.2f}×路径距离")
     for rank, candidate in enumerate(candidates, start=1):
         selected = " selected" if rank == 1 else ""
-        semantic_score = candidate["semantic_score"]
-        semantic_text = "none" if semantic_score is None else f"{semantic_score:.3f}"
         print(
             f"[Frontier #{rank:02d}{selected}] "
             f"id={candidate['candidate_id']} "
@@ -301,8 +291,6 @@ def _print_frontier_debug(frame, result: NavigationResult) -> None:
             f"span={candidate['frontier_span_m']:.3f} m "
             f"path={candidate['path_distance_m']:.3f} m "
             f"distance_penalty={candidate['distance_penalty']:.3f} "
-            f"vlm={semantic_text} "
-            f"semantic_bonus={candidate['semantic_bonus']:+.3f} "
             f"deferred_order={candidate['deferred_order']} "
             f"score={candidate['score']:.3f}"
         )
@@ -338,12 +326,7 @@ def _command_summary(
     """同时记录机器人系相对命令和对应世界目标点，距离为米、角度为弧度。"""
     if command is None:
         return None
-    cosine = math.cos(pose.yaw_rad)
-    sine = math.sin(pose.yaw_rad)
-    target_world_xy = (
-        pose.x_m + command.forward_m * cosine - command.left_m * sine,
-        pose.y_m + command.forward_m * sine + command.left_m * cosine,
-    )
+    target_world_xy = robot_point_to_world((command.forward_m, command.left_m), pose)
     return {
         "forward_m": command.forward_m,
         "left_m": command.left_m,
@@ -399,6 +382,8 @@ def _map_summary(frame: NavigationFrame) -> Mapping[str, Any]:
         "free_cells": free_count,
         "occupied_cells": occupied_count,
         "unknown_cells": unknown_count,
+        "virtual_wall_cells": len(obstacle_map.virtual_walls),
+        "clearance_m": obstacle_map.clearance_m,
         "robot_cell": robot_cell,
         "robot_cell_in_map": robot_cell_in_map,
         "robot_cell_value": robot_cell_value,
@@ -407,17 +392,13 @@ def _map_summary(frame: NavigationFrame) -> Mapping[str, Any]:
 
 
 def _camera_summary(frame: NavigationFrame) -> Mapping[str, Any]:
-    """记录图像尺寸、标定及相机在两张地图中的位置，供投影与覆盖排错。"""
+    """记录图像尺寸、标定及相机在地图中的位置，供投影与覆盖排错。"""
     intrinsics = frame.camera_intrinsics
     extrinsics = frame.camera_extrinsics_in_robot
     return {
         "rgb_size": _image_size(frame.rgb),
         "depth_size": _image_size(frame.depth),
-        "visibility_map_source": "visibility_map" if frame.visibility_map is not None else "obstacle_map",
-        "origin_in_obstacle_map": _camera_origin_cell(frame, frame.obstacle_map),
-        "origin_in_visibility_map": _camera_origin_cell(
-            frame, frame.visibility_map if frame.visibility_map is not None else frame.obstacle_map,
-        ),
+        "origin_in_obstacle_map": _camera_origin_cell(frame),
         "intrinsics": None
         if intrinsics is None
         else {
@@ -437,15 +418,19 @@ def _camera_summary(frame: NavigationFrame) -> Mapping[str, Any]:
     }
 
 
-def _camera_origin_cell(frame: NavigationFrame, obstacle_map: ObstacleMap) -> Mapping[str, Any]:
-    """记录光心在两种地图中的占用值，用于区分净空膨胀和真实遮挡。"""
+def _camera_origin_cell(frame: NavigationFrame) -> Mapping[str, Any]:
+    """记录光心处的原始占用和人工墙标记，不为写日志触发整图净空计算。"""
+    obstacle_map = frame.obstacle_map
     row, col = world_to_nearest_grid_cell(camera_world_position(frame), obstacle_map)
     grid = obstacle_map.occupancy
     if not (0 <= row < len(grid) and 0 <= col < len(grid[row])):
         return {"cell": (row, col), "state": "out_of_map", "value": None}
     value = grid[row][col]
     state = "unknown" if value is None else "free" if float(value) <= 0.5 else "occupied"
-    return {"cell": (row, col), "state": state, "value": value}
+    return {
+        "cell": (row, col), "state": state, "value": value,
+        "virtual_wall": (row, col) in obstacle_map.virtual_walls,
+    }
 
 
 def _image_size(image: Any) -> Optional[Tuple[int, int]]:
@@ -454,42 +439,6 @@ def _image_size(image: Any) -> Optional[Tuple[int, int]]:
     height = len(image)
     width = len(image[0]) if height else 0
     return (width, height)
-
-
-def _observation_summary(
-    observation: Optional[TargetObservation],
-) -> Optional[Mapping[str, Any]]:
-    """记录检测结论与框，并用掩码摘要替代完整像素矩阵。"""
-    if observation is None:
-        return None
-    return {
-        "visibility": observation.visibility.value,
-        "bbox_norm": observation.bbox_norm,
-        "target_mask": _mask_summary(observation.target_mask),
-        "reason": observation.reason,
-        "source": observation.source,
-        "confidence": observation.confidence,
-    }
-
-
-def _mask_summary(mask: Any) -> Optional[Mapping[str, Any]]:
-    """只记录掩码尺寸和前景数，避免把整张图写入 JSONL。"""
-    if mask is None:
-        return None
-    try:
-        height = len(mask)
-        width = len(mask[0]) if height else 0
-        foreground_pixels = sum(
-            1 for row in mask for selected in row if bool(selected)
-        )
-    except (TypeError, IndexError, ValueError):
-        return {"valid": False}
-    return {
-        "valid": height > 0 and width > 0,
-        "width_px": width,
-        "height_px": height,
-        "foreground_pixels": foreground_pixels,
-    }
 
 
 def _state_summary(state: SearchState) -> Mapping[str, Any]:
@@ -518,16 +467,14 @@ def _state_summary(state: SearchState) -> Mapping[str, Any]:
         "active_frontier_id": state.active_frontier_id,
         "backtrack_node_id": state.backtrack_node_id,
         "branch_node_ids": state.branch_node_ids,
-        "asynchronous_perception": state.asynchronous_perception,
         "pending_semantic_jobs": state.pending_semantic_jobs,
-        "failed_semantic_jobs": state.failed_semantic_jobs,
         "pending_observation_view_count": len(state.pending_observation_views),
         "active_target_clue": (
             {"clue_id": state.active_target_clue.clue_id,
              "pose": _pose_summary(state.active_target_clue.pose),
              "timestamp_s": state.active_target_clue.timestamp_s,
              "map_frame_id": state.active_target_clue.map_frame_id,
-             "job_id": state.active_target_clue.job_id, "view_id": state.active_target_clue.view_id}
+             "job_id": state.active_target_clue.job_id, "class_text": state.active_target_clue.class_text}
             if state.active_target_clue is not None else None
         ),
         "object_approach": asdict(state.object_approach),

@@ -1,4 +1,4 @@
-"""从随车发布器获取一次固定安装外参，写入现有 configs/navigation.json 的六项相机配置。"""
+"""从随车发布器获取一次固定安装外参，只更新 hermes.local.json 中的六项安装参数。"""
 
 import argparse
 import json
@@ -9,16 +9,26 @@ import msgpack
 import numpy as np
 import zmq
 
-from robot_nav.platforms.hermes.remote.protocol import MAX_FRAME_BYTES, read_transform
+from robot_nav.pipeline.config import DEFAULT_CONFIG, load_config
+from robot_nav.platforms.hermes.remote.protocol import (
+    MAX_FRAME_BYTES,
+    read_transform,
+    validate_camera_subscription,
+)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("configs/navigation.json"))
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="与导航使用相同的公共配置路径")
     args = parser.parse_args()
-    config = json.loads(args.config.read_text(encoding="utf-8"))
-    camera = config["camera"]
-    topic = camera["camera_topic"].encode("utf-8")
+    config = args.config.resolve()
+    settings, sources = load_config(config, "hermes")
+    local = config.with_name("hermes.local.json")
+    overrides = sources.get(local, {})
+    endpoint = settings["camera_endpoint"]
+    timeout_s = settings["camera_timeout_s"]
+    validate_camera_subscription(endpoint, settings["camera_topic"], timeout_s)
+    topic = settings["camera_topic"].encode("utf-8")
 
     # 只订阅一包，不启动相机、不控制底盘；无有效数据时不改配置。
     context = zmq.Context()
@@ -27,8 +37,8 @@ def main():
         socket.setsockopt(zmq.LINGER, 0)
         socket.setsockopt(zmq.MAXMSGSIZE, MAX_FRAME_BYTES)
         socket.setsockopt(zmq.SUBSCRIBE, topic)
-        socket.connect(camera["camera_endpoint"])
-        if not socket.poll(int(camera["camera_timeout_s"] * 1000), zmq.POLLIN):
+        socket.connect(endpoint)
+        if not socket.poll(int(timeout_s * 1000), zmq.POLLIN):
             raise RuntimeError("等待同步数据超时，请检查发布器、IPC 隧道和 topic")
         parts = socket.recv_multipart()
     finally:
@@ -60,9 +70,9 @@ def main():
     }
     if values["camera_height_m"] <= 0:
         raise ValueError("相机高度必须为正，请检查发布器外参的坐标约定")
-    camera.update(values)
-    args.config.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"固定安装外参已保存到 {args.config}：")
+    overrides.setdefault("camera", {}).update(values)
+    local.write_text(json.dumps(overrides, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"固定安装外参已保存到 {local}：")
     print(json.dumps(values, ensure_ascii=False, indent=2))
 
 

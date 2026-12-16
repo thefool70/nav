@@ -1,4 +1,4 @@
-"""历史物体定位：复用已通过融合判定的目标框与 YOLOE 分割，再由 RGB-D 或障碍射线求位置。
+"""历史物体定位：用同一个 YOLOE 实例的框与分割掩码，通过 RGB-D 或障碍射线求位置。
 
 localize_object 展示完整流程；下方是同一定位任务的深度与坐标计算。
 不选择底盘停靠点、不更新搜索状态；这些决策在 navigation/target_search.py。"""
@@ -12,7 +12,7 @@ from dataclasses import asdict
 from itertools import product
 from typing import Iterable, Tuple
 
-from robot_nav.interfaces.geometry import world_point_to_robot
+from robot_nav.interfaces.geometry import robot_point_to_world, world_point_to_robot
 from robot_nav.interfaces.types import (
     NavigationFrame,
     TargetEstimate,
@@ -22,27 +22,24 @@ from robot_nav.interfaces.types import (
     MaskImage,
     Pose2D,
     ObjectLocalization,
-    TargetConfirmation,
     TargetObservation,
-    TargetVisibility,
 )
 
 
-def localize_object(frame, *, bbox_norm, source, mask, context, on_event) -> ObjectLocalization:
+def localize_object(frame: NavigationFrame, observation: TargetObservation, *, context, on_event) -> ObjectLocalization:
     """复用同帧 YOLOE 掩码测距；无对应掩码或无有效深度时依次尝试框和障碍射线。"""
     started = time.monotonic()
     on_event({"event": "object_localization_started", **context, "pose": asdict(frame.pose),
               "map_frame_id": frame.obstacle_map.frame_id, "timestamp_s": frame.timestamp_s})
-    confirmation = (TargetConfirmation.CONFIRMED if source in ("vlm", "vlm+yoloe")
-                    else TargetConfirmation.UNCERTAIN)
+    bbox_norm, mask = observation.bbox_norm, observation.target_mask
     reasons = []
     method = "rgbd"
     estimate = localize_segmented_object(frame, bbox_norm, mask)
-    target_source = source + ("_yoloe_mask" if mask is not None else "_bbox")
+    target_source = "yoloe_mask" if mask is not None else "yoloe_bbox"
     if not estimate.success and mask is not None:
         reasons.append(estimate.reason)
         estimate = localize_segmented_object(frame, bbox_norm)
-        target_source = source + "_bbox"
+        target_source = "yoloe_bbox"
     if not estimate.success:
         reasons.append(estimate.reason)
         estimate = localize_obstacle_on_image_ray(frame, bbox_norm)
@@ -50,29 +47,25 @@ def localize_object(frame, *, bbox_norm, source, mask, context, on_event) -> Obj
     reasons.append(estimate.reason)
     result = ObjectLocalization(
         target_world_xy=estimate.target_world_xy if estimate.success else None,
-        visibility=TargetVisibility.VISIBLE if estimate.success else TargetVisibility.UNCERTAIN,
-        vlm_confirmation=confirmation, source=target_source,
+        source=target_source,
         sample_count=estimate.sample_count, reason="; ".join(reasons),
     )
     record = asdict(result)
-    record["visibility"] = result.visibility.value
-    record["vlm_confirmation"] = result.vlm_confirmation.value
     record["target_source"] = record.pop("source")
     on_event({"event": "object_localized", **context, **record, "bbox_norm": bbox_norm,
-              "detector_source": source, "localization_method": method,
-              "mask_used": estimate.success and target_source.endswith("_yoloe_mask"),
+              "localization_method": method,
+              "mask_used": estimate.success and target_source == "yoloe_mask",
               "distance_m": estimate.distance_m, "bearing_rad": estimate.bearing_rad,
               "duration_s": time.monotonic() - started,
               # 仅供 Rerun 画同帧掩码；JSONL 边界排除图像对象。
               "observation_frame": frame,
-              "observation": TargetObservation(TargetVisibility.VISIBLE, bbox_norm=bbox_norm,
-                                                source=source, target_mask=mask)})
+              "observation": observation})
     return result
 
 
-def localize_obstacle_on_image_ray(frame: NavigationFrame, bbox_norm=None) -> TargetEstimate:
+def localize_obstacle_on_image_ray(frame: NavigationFrame, bbox_norm) -> TargetEstimate:
     """用拍摄位姿投出射线，以首个已知障碍表面作为物体位置假设；不设假定距离。"""
-    grid = frame.navigation_map if frame.navigation_map is not None else frame.obstacle_map
+    grid = frame.obstacle_map
     ray = _image_ray_world(frame, bbox_norm)
     if ray is None:
         return TargetEstimate(False, "object_ray_calibration_invalid")
@@ -83,7 +76,7 @@ def localize_obstacle_on_image_ray(frame: NavigationFrame, bbox_norm=None) -> Ta
     base_xy = world_point_to_robot(hit, frame.pose)
     return TargetEstimate(
         success=True,
-        reason="target_assumed_from_bbox_obstacle" if bbox_norm is not None else "target_assumed_from_front_obstacle",
+        reason="target_assumed_from_bbox_obstacle",
         target_base_xy=base_xy, target_world_xy=hit,
         distance_m=math.hypot(*base_xy), bearing_rad=math.atan2(base_xy[1], base_xy[0]),
         sample_count=0,
@@ -134,18 +127,16 @@ def localize_segmented_object(frame: NavigationFrame, bbox_norm, mask=None) -> T
 
 
 def _image_ray_world(frame, bbox_norm):
-    """框中心像素生成相机射线；无框使用光轴，roll/pitch/yaw 与 RGB-D 定位一致。"""
-    left, up = 0.0, 0.0
-    if bbox_norm is not None:
-        k = frame.camera_intrinsics
-        if frame.rgb is None or len(frame.rgb) == 0 or len(frame.rgb[0]) == 0 or k is None:
-            return None
-        if not _valid_intrinsics(k) or not _valid_bbox(bbox_norm):
-            return None
-        x0, y0, x1, y1 = bbox_norm
-        u = (x0 + x1) * 0.5 * len(frame.rgb[0])
-        v = (y0 + y1) * 0.5 * len(frame.rgb)
-        left, up = (k.cx - u) / k.fx, (k.cy - v) / k.fy
+    """从检测框中心投射相机射线，roll/pitch/yaw 与 RGB-D 定位一致。"""
+    k = frame.camera_intrinsics
+    if frame.rgb is None or len(frame.rgb) == 0 or len(frame.rgb[0]) == 0 or k is None:
+        return None
+    if not _valid_intrinsics(k) or not _valid_bbox(bbox_norm):
+        return None
+    x0, y0, x1, y1 = bbox_norm
+    u = (x0 + x1) * 0.5 * len(frame.rgb[0])
+    v = (y0 + y1) * 0.5 * len(frame.rgb)
+    left, up = (k.cx - u) / k.fx, (k.cy - v) / k.fy
     e, pose = frame.camera_extrinsics_in_robot, frame.pose
     rolled_left = left * math.cos(e.roll_rad) + up * math.sin(e.roll_rad)
     rolled_up = -left * math.sin(e.roll_rad) + up * math.cos(e.roll_rad)
@@ -231,19 +222,12 @@ def _estimate_world_target(points_base, robot_pose_world, used_target_mask):
         )
 
     bearing = math.atan2(target_left, target_forward)
-    cosine = math.cos(float(robot_pose_world.yaw_rad))
-    sine = math.sin(float(robot_pose_world.yaw_rad))
-    target_world = (
-        float(robot_pose_world.x_m)
-        + cosine * target_forward
-        - sine * target_left,
-        float(robot_pose_world.y_m) + sine * target_forward + cosine * target_left,
-    )
+    target_world_xy = robot_point_to_world((target_forward, target_left), robot_pose_world)
     return TargetEstimate(
         success=True,
         reason="target_grounded_with_mask" if used_target_mask else "target_grounded",
         target_base_xy=(target_forward, target_left),
-        target_world_xy=target_world,
+        target_world_xy=target_world_xy,
         distance_m=distance,
         bearing_rad=bearing,
         sample_count=len(points_base),

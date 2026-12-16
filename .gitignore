@@ -9,6 +9,7 @@ dist/
 .eggs/
 data/
 weights/
+/configs/*.local.json
 
 # Local archived experiments and deliverables
 /archive/

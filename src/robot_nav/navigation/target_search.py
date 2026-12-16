@@ -9,7 +9,9 @@ from dataclasses import replace
 from typing import Optional
 
 from robot_nav.navigation.exploration import reachable_free_distances
+from robot_nav.navigation.scan_state import reset_scan_after_move
 from robot_nav.interfaces.geometry import (
+    horizontal_camera_view,
     shortest_turn_to_heading,
     grid_cell_center_to_world,
     world_to_nearest_grid_cell,
@@ -32,7 +34,6 @@ from robot_nav.interfaces.types import (
     NavigationAction,
     result,
 )
-from robot_nav.navigation.scan import reset_scan_after_move
 
 
 TURN_TOLERANCE_RAD = math.radians(5.0)
@@ -169,12 +170,39 @@ def discard_object_clue(state: SearchState, reason: str, **details) -> Navigatio
     )
 
 
-def scene_turn(state: SearchState, turn_rad: float, index: int, count: int) -> NavigationResult:
-    """环视只复用原地转向动作；可恢复失败仍走放弃当前物体线索。"""
+def plan_scene_turns(frame: NavigationFrame, *, max_views: int) -> tuple[float, ...]:
+    """给出每次采图后的底盘目标朝向（世界系弧度），最后一次转回起始朝向。"""
+    _, fov = horizontal_camera_view(frame)
+    # 按水平视场保留至少 20% 的重叠，单次转向不超过 90°。
+    count = max(4, math.ceil(2 * math.pi / (0.8 * fov)))
+    if count > max_views:
+        raise RuntimeError("相机视场过小，完整环视会超过现有快照上限")
+    step = 2 * math.pi / count
+    return tuple(frame.pose.yaw_rad + index * step for index in range(1, count + 1))
+
+
+def scene_turn(
+    state: SearchState, pose: Pose2D, heading_rad: float, index: int, count: int,
+) -> NavigationResult:
+    """按本帧实测朝向计算转角，避免累积前几次转向的误差。"""
+    turn_rad = shortest_turn_to_heading(pose.yaw_rad, heading_rad)
     return object_result(state, "scene.turn", "停靠后原地环视，停稳采图。",
         action=NavigationAction(ActionKind.TURN_IN_PLACE,
             command=RelativePoseCommand(yaw_rad=turn_rad), purpose=ActionPurpose.SCENE_TURN),
         view_index=index, view_count=count)
+
+
+def scene_turn_failure(
+    state: SearchState, frame: NavigationFrame, map_id: str, heading_rad: float,
+) -> Optional[NavigationResult]:
+    """环视中坐标系改变或实际转向偏差过大时，放弃这条线索。"""
+    if frame.obstacle_map.frame_id != map_id:
+        return discard_object_clue(state, "环视期间地图坐标系改变，放弃当前线索。")
+    error = abs(shortest_turn_to_heading(frame.pose.yaw_rad, heading_rad))
+    if error > TURN_TOLERANCE_RAD:
+        return discard_object_clue(state, "环视转向未到达预期朝向，放弃当前线索。",
+                                   heading_error_rad=error)
+    return None
 
 
 def finish_scene_confirmation(state: SearchState, confirmed: bool, **details) -> NavigationResult:
@@ -226,12 +254,10 @@ def object_result(state, stage, message, action=None, status=NavigationStatus.OK
 
 def plan_object_standoff(frame, target_xy, tried_positions):
     """搜索目标周围完整圆域，返回停靠位姿和可直接写入日志的选点诊断。"""
-    grid = frame.navigation_map if frame.navigation_map is not None else frame.obstacle_map
-    clearance = frame.navigation_clearance_m if frame.navigation_map is not None else 0.0
-    reachable = reachable_free_distances(grid, frame.pose, clearance_m=clearance)
+    grid = frame.obstacle_map
+    reachable = reachable_free_distances(grid, frame.pose)
     details = {
-        "standoff_map": "full_navigation" if frame.navigation_map is not None else "exploration",
-        "standoff_clearance_m": clearance,
+        "standoff_clearance_m": grid.clearance_m,
         "standoff_search_radius_m": MAX_STANDOFF_M,
         "standoff_reachable_cells": len(reachable),
         "standoff_unknown_cells": 0,

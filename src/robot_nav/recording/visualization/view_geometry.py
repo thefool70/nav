@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Optional, Tuple
 
-from robot_nav.interfaces.geometry import world_to_nearest_grid_cell
+from robot_nav.interfaces.geometry import world_point_to_robot
 from robot_nav.interfaces.types import NavigationFrame, Pose2D, RelativePoseCommand
 
 HISTORY_DASH_LENGTH_M = 0.12
@@ -76,14 +76,16 @@ def world_to_map_pixel(
     world_xy: Tuple[float, float],
     frame: NavigationFrame,
 ) -> Optional[Tuple[float, float]]:
-    """把世界点转换到 ``np.flipud`` 后的占据图像素坐标。"""
+    """世界点以左上格边为像素原点，保留格内位置，与 World 的半格偏移一致。"""
     obstacle_map = frame.obstacle_map
-    row, col = world_to_nearest_grid_cell(world_xy, obstacle_map)
+    local_x, local_y = world_point_to_robot(world_xy, obstacle_map.origin)
+    col = local_x / obstacle_map.resolution_m + 0.5
+    row = local_y / obstacle_map.resolution_m + 0.5
     height = len(obstacle_map.occupancy)
     width = len(obstacle_map.occupancy[0]) if height else 0
     if not 0 <= row < height or not 0 <= col < width:
         return None
-    return (float(col), float(height - 1 - row))
+    return (col, height - row)
 
 
 def world_yaw_to_map_vector(

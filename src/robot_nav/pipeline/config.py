@@ -1,12 +1,15 @@
-"""统一运行配置：文件默认值 → 类型校验 → CLI 覆盖，不被算法模块直接读取。"""
+"""按所选平台合并公共参数、设备参数与本机覆盖，再交给命令行解析器。"""
 
 import argparse
 import json
 from pathlib import Path
 
-# 这里只定义字段归属；运行默认值唯一保存在根目录 configs/navigation.json。
+DEFAULT_CONFIG = Path("configs/navigation.json")
+COMMON_GROUPS = {"navigation", "perception", "logging"}
+PLATFORM_GROUPS = {"hermes": {"hermes", "camera"}, "habitat": {"habitat"}}
+# 文件分组只决定字段归属。运动授权、预检等启动开关始终来自命令行。
 FIELDS = {
-    "navigation": "target search_mode max_cycles debug_random_score debug_frontier max_unknown_path_m",
+    "navigation": "target search_mode max_cycles debug_frontier max_unknown_path_m",
     "habitat": "scene seed gpu_device_id",
     "hermes": (
         "base_url action_timeout_s action_stall_timeout_s min_localization_quality "
@@ -24,8 +27,7 @@ FIELDS = {
     "perception": (
         "vlm_endpoint vlm_model vlm_api_format vlm_timeout_s vlm_max_output_tokens "
         "object_class object_python object_device object_yolo_model yolo_frequency_hz "
-        "object_timeout_s vlm_high_confidence yolo_high_confidence "
-        "vlm_joint_confidence yolo_joint_confidence detection_box_iou"
+        "object_timeout_s yolo_confidence scene_confidence"
     ),
     "logging": "no_rerun rerun_viewer rerun_save run_log",
 }
@@ -38,50 +40,68 @@ PATHS = {
     "scene", "camera_calibration", "object_yolo_model",
     "rerun_save", "run_log",
 }
-BOOLS = {"debug_random_score", "debug_frontier", "no_rerun"}
+BOOLS = {"debug_frontier", "no_rerun"}
 INTS = {"seed", "gpu_device_id", "max_cycles", "min_localization_quality", "vlm_max_output_tokens"}
 
 
-def load_config(path):
-    """完整配置文件必须包含已声明的分组和字段，拼写错误与危险开关直接拒绝。"""
-    data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
-    if not isinstance(data, dict) or set(data) != set(FIELDS):
-        raise ValueError("配置顶层必须包含且仅包含：" + ", ".join(FIELDS))
-    # JSON 分组用于人工阅读；内部按参数名展开，供 argparse 的默认值统一使用。
-    flattened = {}
-    for group, fields in FIELDS.items():
-        values = data[group]
-        expected = set(fields.split())
-        if not isinstance(values, dict):
-            raise ValueError(f"配置 {group} 必须是对象")
-        # 保持标准 JSON；每组的 _comments 仅供人工阅读，不参与参数解析。
-        values = {name: value for name, value in values.items() if name != "_comments"}
-        unknown, missing = set(values) - expected, expected - set(values)
-        if unknown or missing:
-            raise ValueError(f"配置 {group} 字段错误：未知 {sorted(unknown)}，缺少 {sorted(missing)}")
-        flattened.update(values)
-    return flattened
+def load_config(path: Path, adapter: str):
+    """返回合并后的参数和按路径保存的原始分组，便于标定时只更新本机外参。"""
+    platform = path.with_name(f"{adapter}.json")
+    local = path.with_name(f"{adapter}.local.json")
+    groups = PLATFORM_GROUPS[adapter]
+    sources = {
+        path: _read_groups(path, COMMON_GROUPS),
+        platform: _read_groups(platform, groups),
+    }
+    try:
+        sources[local] = _read_groups(local, COMMON_GROUPS | groups, partial=True)
+    except FileNotFoundError:
+        # 仅本机文件可缺省。损坏或无权限时不能静默退回另一套设备参数。
+        if local.is_symlink():
+            raise
+
+    values = {}
+    for document in sources.values():
+        for fields in document.values():
+            values.update(fields)
+    values.pop("_comments", None)
+    return values, sources
 
 
-def apply_config(subparsers, values, directory):
-    """将文件值设为子命令默认值；后续 parse_args 自然应用显式 CLI 覆盖。"""
-    actions = {}
-    for parser in subparsers.values():
-        for action in parser._actions:
-            actions[action.dest] = action
-
-    converted = {}
+def apply_config(parser, values, directory):
+    """复用子命令的数值范围和枚举校验，显式命令行参数仍然优先。"""
+    actions = {action.dest: action for action in parser._actions}
+    defaults = {}
     for name, value in values.items():
         try:
-            converted[name] = _convert(name, value, actions[name], directory)
+            defaults[name] = _convert(name, value, actions[name], directory)
         except (ValueError, argparse.ArgumentTypeError) as exc:
             raise ValueError(f"配置字段 {name} 无效：{exc}") from exc
+    parser.set_defaults(**defaults)
 
-    # 只给子命令实际注册的参数赋默认值，随后显式命令行参数自然覆盖它们。
-    for parser in subparsers.values():
-        defaults = {action.dest: converted[action.dest]
-                    for action in parser._actions if action.dest in converted}
-        parser.set_defaults(**defaults)
+
+def _read_groups(path, groups, *, partial=False):
+    """公共与平台文件必须完整。本机文件只需给出要覆盖的字段。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+    except ValueError as exc:
+        raise ValueError(f"{path}：{exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} 顶层必须是对象")
+    unknown = data.keys() - groups
+    missing = set() if partial else groups - data.keys()
+    if unknown or missing:
+        raise ValueError(f"{path} 分组错误：未知 {sorted(unknown)}，缺少 {sorted(missing)}")
+    for group, values in data.items():
+        if not isinstance(values, dict):
+            raise ValueError(f"{path} 分组 {group} 必须是对象")
+        expected = set(FIELDS[group].split())
+        fields = values.keys() - {"_comments"}
+        unknown = fields - expected
+        missing = set() if partial else expected - fields
+        if unknown or missing:
+            raise ValueError(f"{path} 分组 {group} 字段错误：未知 {sorted(unknown)}，缺少 {sorted(missing)}")
+    return data
 
 
 def _unique_object(pairs):

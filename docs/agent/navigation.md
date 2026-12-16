@@ -1,160 +1,119 @@
 # 搜索与恢复排错
 
-面向 Agent。行为定义见 [算法说明](../algorithm.md)，此处用于按日志定位实现。
+[状态机与代码入口](../diagrams/navigation-state-machine.png) · [可编辑源图](../diagrams/navigation-state-machine.drawio) · [搜索主线](../algorithm.md)
 
-## Frontier 与观察记录排错
+源码路径相对 `src/robot_nav/`。主循环见 `pipeline/navigation_loop.py`，分派与执行反馈见
+`navigation/navigator.py`。下文的 `exploration.py`、`scan.py`、`scan_state.py`、`target_search.py` 均在 `navigation/` 下。
 
-- 地图上的绿色轮廓来自 `rerun_view.py::_update_frontier_markers` 遍历每个
-  候选的全部 `frontier_cells`，绿色格数不等于导航目标数。`Frontiers` 表格每行
-  才是一个候选；JSONL 的 `frontier_candidates` 长度与各项
-  `frontier_cell_count` 可分别核对候选数和边界格数，截图须关联周期后才能比较。
-- `exploration.py::extract_frontiers` 返回完整边界、移动候选及过滤统计，按八邻接保留完整连续边界，不按长度
-  或跨度拆分。`_merge_frontier_fragments` 仅按 0.30 m 自由区短路径和未知侧
-  朝向判断断段是否合并，不限制总跨度；合并后统一过滤跨度小于 0.50 m 的区域。
-  每个有效区域只产生一个移动代表点，候选的 `frontier_cells` 保留完整边界供区域匹配。
-  `FrontierExtraction.boundary_cells` 在小孔洞过滤后、移动候选筛选前保存，供扫描使用。
-  排查连续边界被分成多个候选时，先核对边界是否实际八邻接连通和候选刷新周期。
-  聚类前 `_small_unknown_holes` 仅从候选邻接的未知格开始，在同格网 `visibility_map`
-  上搜索面积不超过 `MAX_UNKNOWN_HOLE_AREA_M2=0.05` 的封闭八连通块；触图边、
-  超面积或连接到已确认保留的区域就停止。不得改用膨胀图判断连通性。
-  `_find_frontier_cells` 与 `_unknown_side_normal` 使用同一排除集，避免合并时重新
-  引入孔洞方向。排除集仅在本次提取有效；JSONL `state.frontier_hole_filter` 的
-  applied=false 表示未执行过滤，不能与执行后未发现孔洞混淆。
-- `navigation/exploration.py::refresh_frontier_regions` 返回更新状态与 `FrontierExtraction`；
-  `navigation/exploration.py::match_frontier_regions` 用世界坐标边界关联 ID。历史节点只保留
-  实际尝试的 Frontier 移动，节点的出发位置也是本轮未选方向的父节点。
-  JSONL `state.latest_node` 直接记录 `candidate_id`、`destination_world_xy`、
-  `state` 与 `execution_reason`，不嵌套 `directions`；`COMMITTED` 尚不参与
-  目标点排除，其余三种状态参与排除。未选方向只由区域暂存顺序表达。
-- `FrontierRegion.deferred_order` 保存暂存时的（观测节点序号，候选排名），与
-  `FrontierCandidate` 同步；序号索引 `observation_history`，同节点排名小的先恢复。
-  新候选耗尽后，`begin_backtracking` 只取 `branch_node_ids[-1]` 对应节点的
-  `position_world_xy`，用 `backtrack_node_id` 固定返回目标；不能按全局暂存队列
-  找更早节点并直接跳过去。`backtrack.return` 不新增历史、不消耗暂存队列。
-  `exploration.py::defer_unselected_frontiers` 仅在真正选定命令后暂存本轮其他新方向，
-  等待 VLM 评分时不得提前暂存。选中区域解除暂存，沿该方向继续产生的边界可优先探索。
-- `SearchState.branch_node_ids` 与完整 `observation_history` 分开：提交 Frontier
-  命令时压入出发节点，正常返回到达且没有有效暂存方向后出栈；返回失败的节点
-  通过 `recover_backtrack_issue` 单独跳过，并释放它的暂存方向。新分支沿
-  剩余栈继续压入；不能简单倒序遍历全部历史，否则会重新走进已经退完的旧分支。
-  恢复方向时新的移动记录可能与原节点同位置；容差内的节点直接检查，无额外返回动作。
-- `continue_backtracking` 只在同步返回动作结束后的新周期运行；与父节点距离
-  不超过 `BACKTRACK_ARRIVAL_M = 0.25` 才刷新边界并检查本节点方向，否则
-  `recover_backtrack_issue(issue_kind="not_arrived")` 返回 `OK + SCANNING`，
-  不得直接置为 `FAILED`，也不重复下发同一失败节点。起点已在容差内则直接恢复。
-  没有有效暂存方向则出栈；若到达位置显露新候选则重新选点，否则只返回上一层。
-  即使全局候选为空，也先逐级退完当前分支，再等待视觉队列，才 `explore.exhausted`。返回开始时清空本轮
-  `scan_views` 与扫描计划；`observed_views` 和感知侧按地图、区域、目标匹配的评分缓存仍保留。
-- 地图更新造成旧区域自然分裂时，子区域继承暂存顺序；合并时保留最先恢复的顺序。
-  实际边界重叠优先于一格邻域匹配，避免相邻旧区域把当前分支一起暂存。
-  区域消失或没有可达代表点时删除，恢复目标取当前代表点而非历史坐标。
-- Rerun 在 `explore.select` / `backtrack.resume` 使用相同坐标显示黄色 Frontier
-  与橙色命令；`backtrack.return` 的 `destination_world_xy` 是父节点位置，
-  不记录选中 `candidate_id`。`Motion details` 和终端显示本次返回节点、`branch_depth` 与
-  `pending_direction_count`，数量为发出命令时的快照，到达后须刷新。
-  JSONL 状态保存 `backtrack_node_id` 和完整 `branch_node_ids`，可核对返回顺序。
-  `pipeline/navigation_loop.py::_execute_action` 等待同步动作结束后才允许下一周期决策；
-  排查途中改目标时先核对 Adapter 完成反馈。
-- Action 进度 `unknown_path=长度/上限` 为当前轮询测量；取消异常保留
-  `unknown_length_m`、`limit_m`、`total_path_length_m`，`pipeline/navigation_loop.py` 将其写入
-  `unknown_path_length_m`、`unknown_path_limit_m`、`checked_path_length_m`。
-  这些诊断不改变超限后的区域屏蔽、返回恢复和线索放弃流程。
-- 未知路径长度超限、Action 执行失败、停滞或目标检测中断触发取消后，均用
-  `wait_for_action(require_success=False)` 确认 Action 进入终态；确认超时使用
-  `request_timeout_s`（默认 5 秒）。取消或
-  确认失败不得转换为可恢复异常，否则下一目标可能覆盖仍在执行的动作。成功后
-  将异常及其完整 `path_world_xy` 送回 `pipeline/navigation_loop.py`；必须先于父类
-  `RecoverableMotionError` 捕获，不能只转成字符串丢失路径。
-- `navigation/navigator.py::apply_execution_result` 接收 `PATH_UNKNOWN` 反馈后将尝试标为
-  `INVALIDATED`，并把当时完整世界边界存入
-  `SearchState.blocked_frontier_regions`。取消结果记录 `rejection_scope=region`、
-  `rejected_path_world_xy`；首个未知格仍保存在 Action 日志和历史 `execution_reason`。
-  这适用于 `explore.select` / `backtrack.resume`；`backtrack.return` 的执行失败、
-  停滞或未知路径长度超限均调用 `exploration.recover_backtrack_issue`，不能据返回失败屏蔽未尝试的区域。
-  恢复从 `branch_node_ids` 弹出失败节点，将其所属区域的 `deferred_order` 清为
-  `None`，保留边界和整片屏蔽记录，再由下一周期按实际帧重新检查。日志
-  `motion.backtrack_recovered` 记录失败种类、跳过节点、释放区域及可用的位置误差。
-  返回被目标检测中断时，`_release_interrupted_direction` 清除回退状态并转扫描，
-  保留所有暂存方向供后续恢复。
-- `frontier_regions.refresh_frontier_regions` 在区域 ID 关联之前调用
-  `history.filter_blocked_frontier_regions`。被屏蔽边界独立于候选保存，按世界格心
-  与自由区一格邻域匹配，并保留所有匹配过的完整边界。不能只屏蔽失败坐标附近
-  `max(0.4 m, 2 格)`，也不能只靠旧 `region_id`，否则换代表点或分裂会反复下发。
-- 区域屏蔽在本次运行中持续有效，不复查旧路径、不因地图更新自动解除。
-  `BlockedFrontierRegion` 只保存区域 ID 与边界；被拒绝路径仅写入取消日志。
-  新动作仍用自己的选点地图检查实时路径；普通失败、停滞、目标检测中断不额外
-  屏蔽整片区域。Rerun `Frontiers` 与 JSONL `blocked_frontier_regions` 可查屏蔽记录。
-- `SearchState.scan_observation_points` 来自 `FrontierExtraction.boundary_cells`，
-  不受最小移动距离、区域跨度、历史目标排除或未知路径区域屏蔽影响。
-  `refresh_frontier_regions` 只替换提取结果中的移动候选，保留扫描边界与帧缓存。
-  观察点与朝向在整轮扫描期间冻结，不因途中边界消失
-  而重排。`observed_views` 只在有效本地观测或成功后台目标判断后增加；相机采集、
-  地图公开和 Rerun 运动帧均不代表 VLM 已检查。
-- 扫描未指向 Frontier 代表点时，先检查 `scan.py` 的
-  `frontier_observation_points`：只保留光心距离大于 0.10 m、至多 4 m 且地图
-  视线可达的边界格。`scan.py::build_unobserved_scan_headings` 合并视场后，
-  镜头中心可在多个边界点之间。启动与后续扫描共用此规则；无局部待查点时两种
-  模式均采集当前朝向。日志 `scan_mode` 为 `frontier` 或 `current_view`，
-  Rerun `scan basis` 显示对应原因。
-- 扫描规划日志的 `frontier_scan_cell_count` 是移动筛选前的边界格数，
-  `frontier_move_candidate_count` 是筛选后的移动候选数，两者可能一个非零、一个为零。
-  `WAITING_FOR_SEMANTICS` 也检查这些边界的未观察覆盖，无移动候选时仍可恢复扫描。
-- `navigation/scan.py::_local_coverage_points` 的 0.25 m 固定世界
-  网格和首层未知格仅用于记录已检查图像，不触发扫描。`capture_observation_view`
-  必须同时接收冻结的 Frontier 观察点：覆盖复用按世界坐标匹配，边界格心未必落在
-  固定网格上；省略这些点会导致重复检查。未知格后方不计为已观察。
-- `scan_local_point_count` / `local_observation_point_count` 表示覆盖过滤前的
-  局部可见 Frontier 点数，`observation_point_count` 为本轮待查数；不代表普通
-  已知区域的采样数。Rerun 显示为 `frontier coverage`。
-- `ObservationView.map_visible_world_xy` 是当时地图可见的相机视锥，仅在光心
-  相距 0.10 m 内复用；`visible_world_xy` 还经过 RGB-D 投影与遮挡检查，才能
-  跨位置复用。新暴露区域、超过 30° 的观察角度变化或明显接近会触发补查。
-  `depth_coverage_available=False` 时不得扩大原地复用范围来消除重复扫描。
-- JSONL 的 `scan_views` 与 `last_checked_view` 记录真实光心位置、时间戳和
-  覆盖点数；`scan_captured_count` 是本轮已采集数，也是下一个计划方向的下标。
-  `scan_views` 直接复用提交队列时的覆盖，不重复采样，不代表已检查；要结合全局 `observed_views`
-  和 `pending_observation_view_count` 判断，只有成功分析的覆盖才进入已观察集合。
-- `--seed` 只传给 Habitat；随机观察器使用独立、未设种子的 `random.Random()`。
-  随机评分运行可检查状态流，不能据单轮轨迹归因 VLM 效果或衡量算法改进。
-- 排查“没有优先向前”时检查 `navigation/exploration.py::select_exploration_target`：当前排序
-  先分新候选与暂存候选，`FrontierScoreRequest.candidates` 才查询分数，`deferred` 原序保存。
-  运行层查询缓存后直接进入 `complete_frontier_selection`，不重新调用 `navigate` 或刷新区域。
-  没有新候选时才逐个回到父节点，遇到该节点的有效暂存方向按原顺序恢复，不使用区域切换扣分。
-  扫描结束时的车头 yaw 不参与分层。`frontier_selection_source` 为 `new` 或
-  `deferred`；提交 Frontier 移动时，新旧数量是本次选择前的数量；
-  JSONL 状态的 `deferred_frontiers` 是选择后的暂存队列，Rerun 同样显示来源与队列数量。
-- 场景任务停靠后由 `pipeline/navigation_loop.py::_confirm_scene_at_target` 执行环视采图，确认通过才完成；
-  物体模式以停靠命令成功执行为完成依据，不再请求到达感知。
-  两种模式无局部待查 Frontier 时均用当前 yaw 采集一张图入队，没有待查方向也保留
-  当前画面。异步选点仍查严格匹配的评分缓存；未拍到的方位不投影到图片边缘。
-- `INVALIDATED` 表示执行失败，`STALLED` 表示停滞；二者均不证明 navmesh
-  不连通。有紫色路径但无运动帧时，继续检查 Habitat `_follow_path()` 的动作生成。
-  周期回调发生在执行前，异常原因通过历史方向的 `execution_reason` 保留，
-  下一周期 Rerun 的 `last exploration issue` 显示最近一次异常及其节点编号。
+## 先还原出问题的周期
 
+按 JSONL 的 `cycle` 对齐事件，字段定义在 `recording/run_log.py`。先看决策输入，再看动作反馈，最后核对下一帧。
 
+| 事件 | 先查什么 |
+| --- | --- |
+| `cycle_decision` | `pose`、`obstacle_map`、`camera` 是决策输入。`result.stage`、`result.action.purpose`、`result.command.target_world_xy` 是即将执行的决定 |
+| `hermes_action` | 查看实际目标、剩余路径、取消和终态。Habitat 没有此事件 |
+| `cycle_result` | 同步执行后的 `stage`、`details`、`state` 在顶层。可恢复失败可能将原决定改为 `motion.*` 或目标恢复分支 |
+| 下一轮 `cycle_decision` | 用实测位姿、更新后的地图与接收的线索解释下一次选择。成功反馈不会把机器人位姿改写成目标位姿 |
 
-## 导航退出路径排查
+- 以下 `details` 和 `state` 在决策事件中均位于 `result` 下。枚举值写为小写。`stage` 仅供诊断，恢复由动作目的和 `ActionOutcome` 分派。
+- `run_navigation_cycle` 在记录最终决策前就可能完成采图或定位，因此中间的 `NEEDS_*` 请求不一定落盘。
+  环视在同一 `cycle` 内额外记录多次 `scene.turn`，每次转向各有一条 `cycle_decision`。
+- 后台 `semantic_queue` 事件按 `details.job_id` 对照 `semantic_received_jobs`，不能仅按写入先后判断哪次决策已收到结果。详见 [感知排错](perception.md)。
 
-- `pipeline/navigation_loop.py::run_navigation` 在目标完成、`FAILED`、非 `OK` 且非等待感知状态，
-  或达到 `max_cycles` 时退出；`MISSING_DATA` 当前也立即退出。周期上限不能当作
-  Frontier 耗尽；`OK + WAITING_FOR_SEMANTICS` 每次最多等待结果 1 秒，不消耗决策
-  额度。普通模型失败记为失败批次、评分降级。
-- 物体线索处理由状态机持续推进，NEEDS_OBJECT_LOCALIZATION 属于等待感知状态。
-  `navigation/target_search.py::recover_object_motion` 对 object.approach 清空目的地，
-  下一周期用最新地图换停靠点；object.fallback_return/object.fallback_turn 失败则 STOPPED。
-  接近阶段不沿用 Frontier 整区域屏蔽，三次停靠仍失败才放弃线索。
-- `navigation/navigator.py::apply_execution_result`
-  对 `scan.turn` 使用 `scan.recover_scan_turn`，清除扫描计划后按真实朝向重新规划，
-  不登记失败方向的覆盖；所有扫描都按当前边界与已有覆盖重新规划。
-- `run_log.optional_callback` 集中处理可视化的 I/O 与运行库故障；
-  类型或字段错误继续传播。Adapter 不重复捕获回调异常；JSONL `_write` 只隔离
-  文件 I/O 错误，序列化错误直接暴露。直接传入 Adapter 或周期函数的自定义回调
-  由调用方负责。采集、路径检查、健康错误仍停止并收尾动作。
-- 扫描准备失败或内存容量耗尽会传回主循环并停止；视频容量满只跳过新增候选。
-  队列停止后在途 HTTP 可能完成；其返回不重新插入已清空的快照或任务。
+## 看得到边界，为什么没有移动候选
 
-- `SemanticPerception._run_worker` 只负责把后台异常传到 `begin_cycle` / `wait_for_result`，
-  不转成普通检测失败。排查队列停止先看原始异常堆栈；不要通过增加宽泛捕获恢复等待。
-- `navigation/navigator.py::validation_error` 只检查进入决策的物理数据，不遍历检查 `SearchState` 的字段类型。
-  状态错误应回到创建或更新该状态的行为模块修复。
+从 `exploration.py::refresh_frontier_regions` 追到 `extract_frontiers`。同一帧、同一组排除点才复用 `FrameFrontierCache` 的几何结果，区域屏蔽和 ID 关联在缓存外。
+
+| 判定位置 | 输入与排除条件 |
+| --- | --- |
+| `reachable_free_distances` | 前沿与停靠共用四邻接 BFS。原始自由格还要通过车身净空。机器人所在格不可用时，取欧氏格距最近的可通行格作起点。没有自由格则返回空 |
+| `_find_frontier_cells` | 可达格的八邻域内至少有一个图内未知格。地图外不产生前沿，但会计入路径未知长度 |
+| `_filter_frontier_holes` | 仅 `from_laser_scan=True` 时检查前沿邻接的未知区。按原始占用八连通，封闭且面积 ≤ 0.05 m² 才忽略，触图边或超面积则保留。只影响本次边界与未知侧朝向，不填地图 |
+| `_merge_frontier_fragments` | 先按八邻接成段，连续段不按长度拆开。断段沿四邻可达格距离在 `int(0.30 / resolution_m)` 步内且未知侧朝向夹角 ≤ 45° 才合并。合并后看包围框对角跨度，至少 0.50 m |
+| `_build_frontier_candidates` | 代表点沿 BFS 路径至少 0.35 m，离历史尝试点须大于 `max(0.40 m, 2 格)`。每片只选一个，先比较周围障碍净空，再看与合格点质心的距离、路径步数和行列号 |
+| `match_frontier_regions` | 先排除被屏蔽边界，再关联本轮区域，由 `refresh_frontier_regions` 提交新状态。采图时的覆盖计算只使用完整边界 |
+
+- `state.frontier_hole_filter.applied=false` 表示未执行过滤，例如 Habitat 或本帧无可通行格。`ignored_hole_count` 数孔洞，`ignored_frontier_cell_count` 数被移除的边界格。
+- `FrontierExtraction.boundary_cells` 在孔洞处理后、候选限制前保存。即使区域被屏蔽、太小或没有合格代表点，仍可供扫描。
+  初次规划的 `frontier_scan_cell_count` 与 `frontier_move_candidate_count` 分别记录边界格数和最终移动候选数，仅在该次规划结果保留到回调时可见。
+- Rerun 绿色轮廓画的是候选里的 `frontier_cells`。JSONL 的 `_compact_debug_details` 省去格子列表，保留 `frontier_candidates` 各项的 `frontier_cell_count`、`frontier_span_m` 和世界坐标。核对同一次刷新，勿把轮廓格数当作候选数。
+
+## 镜头没有对准代表点，或同一位置反复拍摄
+
+入口为 `scan.py::continue_scanning`。排查顺序为边界可见性、历史复用、朝向计划、采图与分析。
+
+1. `frontier_observation_points` 从全部边界格心取距光心 **大于 0.10 m、至多 4 m** 的点。
+   `_has_map_line_of_sight` 用原始 `occupancy` 查遮挡，途中只穿已知自由格，对角跨格检查两侧。Hermes 写图的 5 m 限制和扫描的 4 m 限制分别生效，见 [真机排错](hermes.md)。
+2. `unobserved_observation_points` 同时扣除已检查和待处理覆盖。`world_point_key` 将米坐标取六位小数以抵消扩图尾差，视角与距离按原坐标计算。
+   - 两次光心相距 ≤ 0.10 m 可复用 `map_visible_world_xy`。跨位置看 `visible_world_xy`，还要求方位变化 ≤ 30°，旧距离 ≤ `max(1.5 × 当前距离, 当前距离 + 0.5 m)`。
+   - `_depth_supports_point` 在光心高度和上下 0.25 m 投影，每处查中心和四邻像素。越界、缺测或点比实测深度远超过 0.10 m，均不能登记该点的跨位置覆盖。
+3. `build_unobserved_scan_headings` 按 2° 合并方位，优先少拍，再比较总转角。一个视场可能覆盖多个边界点。计划和观察点在本轮冻结，转角误差 ≤ 5° 才申请采图。无待查点也会按 `current_view` 拍一张。
+4. `prepare_scan_capture` 合并冻结点和当前边界。`_local_coverage_points` 的 0.25 m 采样网格和首层未知格只用于记录覆盖。
+   `submit_scan` 接纳后 `record_scanned_direction` 才推进。末张可在同周期选点并清空本轮计划，`state.scan_captured_count=0` 不能单独证明没拍图。
+5. `perception/session.py::begin_cycle` 接收同一地图系内 YOLOE 已完成检测的扫描视角，`navigator.py::receive_perception` 按拍摄时间去重。
+   扫描图没有检出目标也算已检查。视频帧可产生线索，但不登记扫描覆盖。
+
+对照 `details.local_observation_point_count`（复用前）、`observation_point_count`（待查）、
+`state.scan_views`（本轮采集）、`pending_observation_view_count`（待分析）和 `last_checked_view`（最近已检查）。
+`motion.scan_recovered` 清空本轮计划，保留已检查和待处理记录，下帧按真实朝向重建。
+
+## 为什么没有选中这个方向
+
+- `frontier_selection_source` 为 `new` 时，`exploration.py::_rank_frontier_directions` 只在新方向间比较几何分。
+  在 `details.frontier_candidates` 中核对 `score = frontier_span_m − 0.05 × path_distance_m`。高分优先，同分先比较路径短者，再比较区域 ID。
+- `deferred` 表示回退或恢复暂存方向。即使当前几何分更高，也要等回到对应父节点才能恢复。
+  `details` 中的新旧候选数是选择前的快照，`state.deferred_frontiers` 是提交后的暂存顺序。
+- 检测置信度决定是否产生线索，不参与前沿排序。扫描最后一张图提交后即可选点，后到的线索等当前动作结束再处理。
+
+## 返回顺序异常，或失败后又走向同一片区域
+
+先按 `state.latest_node.node_id`、`state.latest_node.candidate_id` 和 `state.branch_node_ids` 区分一次移动、前沿区域与当前分支。
+决策阶段 `explore.select`、`backtrack.resume` 对应的动作用途分别是 `explore.move`、`explore.resume`。以下入口均在 `exploration.py`。
+
+- `commit_frontier_move` 只在真正提交探索或恢复移动时创建节点并压栈。`position_world_xy` 是出发点，`destination_world_xy` 才是目标。提交时已预置 `scanning`，最新节点仍为 `committed`。
+  下一次 `select_exploration_target` 才调用 `mark_latest_committed_explored`。`tried_candidate_points` 排除所有非 `committed` 节点的目标位置。
+- `defer_unselected_frontiers` 只给未选的新方向记下 `deferred_order=(历史节点下标, 本轮排名)`。
+  `match_frontier_regions` 以世界边界精确重叠优先，再比自由区四邻一格的重叠。旧 ID 只能传给一个子区域，暂存顺序可传给多个。合并时优先较新的节点，同节点取较小排名。
+- `begin_backtracking` 只返回栈顶出发点。`backtrack.return` 不添加节点，不消耗暂存方向。
+  `pending_direction_count` 是出发前的数量。已在 0.25 m 内时直接检查，实际返回后由 `continue_backtracking` 在下一帧复核距离。
+- 到达后 `resume_pending_direction` 优先恢复该节点仍有效的首个方向，用当前代表点提交 `backtrack.resume`。
+  该节点没有暂存方向才出栈，若此时出现新候选则选点，否则继续退一层。完整历史仍保留。
+
+| 动作用途与反馈 | 结果证据与后继行为 |
+| --- | --- |
+| 探索或恢复移动，普通失败 | `motion.frontier_rejected`，`rejection_scope=point`，节点变为 `invalidated`，从当前位置重查 |
+| 探索或恢复移动，停滞 | `motion.stalled_continue`，节点为 `stalled`，不额外屏蔽整片 |
+| 探索或恢复移动，拒绝路径非空或 `PATH_BLOCKED` | `rejection_scope=region`，保存整片世界边界。核对 `state.blocked_frontier_regions`、`rejected_path_world_xy` 与 `latest_node.execution_reason` |
+| 返回节点失败，或下帧距父节点仍大于 0.25 m | `motion.backtrack_recovered`，跳过栈顶，释放该节点的暂存方向。查 `issue_kind`、`skipped_backtrack_node_id`、`released_frontier_ids`。未到达时另有 `distance_to_parent_m` |
+
+- `filter_blocked_frontier_regions` 保留匹配过的完整边界，按自由区邻域过滤后续候选。换代表点、分裂或暂时消失不会清空本次运行的屏蔽记录。缺少要屏蔽的完整区域时，`recover_frontier_motion` 返回 `None`，运行层传播原异常。
+- `pipeline/navigation_loop.py::_send` 对探索、恢复、回退、目标接近和保底返回都传决策时的地图与位姿。
+  `interfaces/geometry.py::measure_unknown_path_length` 按实际路径计未知格和地图外长度。`navigator.py::apply_execution_result` 给已恢复的 `PATH_UNKNOWN` 写入 `unknown_path_length_m`、`unknown_path_limit_m` 和 `checked_path_length_m`。
+  真机人工墙与导航的区域屏蔽分属两层。设备取消或确认停止失败会中止运行，不进入上述恢复。
+
+## 看见了目标却未完成
+
+`navigator.py::navigate` 优先调用 `target_search.py::continue_target_search`。后台结果等当前动作结束后由 `_prepare_state` 接收，新线索不替换正在处理的线索。
+
+- **没有接近命令。** 在 `semantic_queue` 中找 `queue_event=object_localized`，用 `details.job_id` 找到原图任务，用 `details.clue_id` 对照 `object.approach` 的 `clue_id` 或 `object.clue_failed` 的 `failed_clue_id`。
+  定位使用历史图像和拍摄位姿，配当前地图。坐标系改变时直接放弃线索，可能没有定位事件。
+  缺深度时 `bbox_obstacle` 是沿框中心找到的首个占用格假设，可能命中人工墙。分类、掩码与检测失败见 [感知排错](perception.md)。
+- **停靠只转向或不断换点。** `plan_object_standoff` 可复用距目标 0.60–0.90 m 的当前可达位置，否则搜 0.60–2.00 m 圆环，优先靠近机器人一侧的 0.75 m 理想点。
+  `standoff_unreachable_cells` 包含净空不足或不连通的自由格。`recover_object_motion` 保留 `tried_positions`，清空 `destination`，下一帧排除距已尝试点不足 0.20 m 的位置。每条线索最多三次，候选耗尽可提前放弃。
+- **线索用完后返回拍摄点。** `discard_object_clue` 保留本批 `fallback_clue` 和 `history_localized`。`continue_object_history` 在还有待处理任务时先进入 `object.wait_history`。
+  有过成功定位则 `object.history_finished` 恢复探索。全批都未定位才尝试返回首条拍摄位姿。`_return_to_capture` 到点容差为 0.25 m，朝向容差为 5°，最多补转两次。保底结束或可恢复失败均为 `stopped`。
+- **停靠成功后还在旋转。** 物体搜索下一周期直接 `object.complete`，无需重新识别。场景搜索由 `pipeline/navigation_loop.py::_confirm_scene_at_target` 先拍后转，转回初始朝向不重拍。每次转后检查地图系和 5° 容差，异常偏差放弃本条线索。
+  合图 `found=true` 且置信度达到 `scene_confidence`（默认 0.90）才 `scene.complete`。低置信肯定只放弃本条。`found=None` 触发运行错误。
+- **环视否决后仍接近同类物体。** 仅 `found=false` 调用 `reject_scene_objects`。用 `scene_objects_rejected` 的 `objects`、`unlocalized_objects` 和 `clue_ids` 区分已排除实例、未定位检测和被移除的排队线索。关联要求同地图、同类且位置相距 ≤ 0.50 m。
+
+## 长时间等待或提前退出
+
+- `exploration.py::wait_for_semantics_or_finish` 在分支栈耗尽时检查 `pending_semantic_jobs`。有待处理工作则 `perception.wait`。
+  `navigator.py::navigate` 在等待中仍重查移动候选和未覆盖的局部边界。区别于 `object.wait_history`，后者优先处理剩余历史。
+- `_sync_perception_pause` 在处理目标、还有排队线索或已到终态时暂停普通分析。查 `semantic_background_paused` 和 `semantic_clues_waiting`。
+  只有保底线索 `fallback_clue` 时不会维持暂停，恢复后也可接纳新的视频候选。
+- `pipeline/navigation_loop.py::run_navigation` 区分日志周期 `cycle` 与决策次数。`run_navigation_cycle` 返回的 `submitted_scan` 为真时，立即进入等待也会占用一次额度。
+  `ok + waiting_for_semantics` 的纯等待不计数，每次 `wait_for_result` 最多等 1 秒。`pending_counts` 包含快照准备、在途、待接收结果和排队线索，不能只看 `semantic_queued`。
+- `run_end.return_code` 为 0 表示搜索完成，3 表示保底停止，1 需区分 `explore.exhausted`、输入错误、`missing_data`、周期上限或 `run_error`。
+  YOLOE 推理异常由后台传回主循环并中止运行，不能当成正常未检出。

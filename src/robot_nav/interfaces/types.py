@@ -7,7 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import cached_property
 from typing import Any, Mapping, Optional, Sequence, Tuple
+
+from robot_nav.interfaces.clearance import clearance_mask as build_clearance_mask
 
 
 # 栅格数据：外层为行（y），内层为列（x），None 表示该格未知/无效。
@@ -44,6 +47,23 @@ class ObstacleMap:
     resolution_m: float
     origin: Pose2D
     frame_id: str
+    # 人工墙格已叠加到 occupancy；保留位置以区分传感器占用和不可清除的约束。
+    virtual_walls: frozenset[Tuple[int, int]] = frozenset()
+    clearance_m: float = 0.0
+    # 离散激光射线之间可能留下封闭小孔，前沿提取按此来源决定是否过滤。
+    from_laser_scan: bool = False
+
+    @cached_property
+    def clearance_mask(self) -> Tuple[bytes, ...]:
+        """只在本帧首次需要通行判断时计算；新快照不继承旧障碍的净空。"""
+        return build_clearance_mask(self.occupancy, self.resolution_m, self.clearance_m)
+
+    def exploration_value(self, row: int, col: int) -> Optional[float]:
+        """车身净空只影响已知格的通行，不填补未知格。"""
+        value = self.occupancy[row][col]
+        if value is not None and self.clearance_m and self.clearance_mask[row][col]:
+            return 1.0
+        return value
 
 
 @dataclass(frozen=True)
@@ -79,13 +99,7 @@ class NavigationFrame:
     camera_intrinsics 为可选相机内参；camera_extrinsics_in_robot 为相机在
     机器人局部前/左/上坐标系中的六自由度外参（无相机时保持默认零外参）。
 
-    navigation_map 可提供同坐标系的完整、未膨胀障碍图，仅用于物体定位与接近；
-    navigation_clearance_m 为该图选停靠点时采用的机器人净空半径（米）。
-    未提供时沿用 obstacle_map，不额外膨胀。Frontier 与探索路径仍使用 obstacle_map。
-
-    visibility_map 是同坐标系的未膨胀视觉遮挡图，公开范围遵循 Adapter 的观察规则；
-    仅用于观测方向与覆盖判定，不用于路径规划。未提供时沿用 obstacle_map。
-
+    探索、目标定位、停靠与路径检查共用本周期的 obstacle_map 快照。
     契约：pose 在进入 core 前必须已转换到 obstacle_map.frame_id 坐标系，
     core 内部不再做坐标转换。
     """
@@ -99,9 +113,6 @@ class NavigationFrame:
     camera_extrinsics_in_robot: CameraExtrinsics = field(
         default_factory=CameraExtrinsics
     )
-    navigation_map: Optional[ObstacleMap] = None
-    navigation_clearance_m: float = 0.0
-    visibility_map: Optional[ObstacleMap] = None
     # Adapter 的组帧诊断快照；仅供日志读取，不参与决策。
     acquisition_timings: Tuple[Mapping[str, Any], ...] = field(default=(), compare=False, repr=False)
 
@@ -119,56 +130,28 @@ class TargetSearchGoal:
 
     target_text: str
     search_mode: SearchMode = SearchMode.OBJECT
-    # 场景前处理的固定清单；空元组时仍是原单物体目标。
+    # 场景搜索预设的线索物体清单，物体搜索时为空。
     object_classes: Tuple[str, ...] = ()
-
-
-class TargetVisibility(Enum):
-    """目标可见性结果；UNCERTAIN 表示没有确定结论，不表示未检出。"""
-
-    VISIBLE = "visible"
-    NOT_VISIBLE = "not_visible"
-    UNCERTAIN = "uncertain"
 
 
 @dataclass(frozen=True)
 class TargetObservation:
-    """感知模块对单帧语义目标的观测结果。
+    """一个 YOLOE 实例，归一化 xyxy 框和可选掩码均对应拍摄时的原图。"""
 
-    bbox_norm 为归一化包围盒 (x_min, y_min, x_max, y_max)，取值 0-1；
-    target_mask 是与 RGB/对齐深度同尺寸的目标像素掩码；reason 只记录观测
-    失败等内部诊断；source 和 confidence 用于区分 YOLO/VLM 等来源及其置信度。
-    """
-
-    visibility: TargetVisibility
-    bbox_norm: Optional[Tuple[float, float, float, float]] = None
+    bbox_norm: Tuple[float, float, float, float]
+    class_text: str
+    confidence: float
     target_mask: Optional[MaskImage] = None
-    reason: str = ""
-    source: str = ""
-    confidence: Optional[float] = None
-    class_text: str = ""
-
-
-class TargetConfirmation(Enum):
-    """历史画面中 VLM 检测结论的诊断值，不触发到达后确认。"""
-
-    CONFIRMED = "confirmed"
-    UNCERTAIN = "uncertain"
 
 
 @dataclass(frozen=True)
-class SemanticAnalysis:
-    """单张图片的目标判断、归一化目标框和方向分；found=None 表示检测失败。"""
+class SceneConfirmation:
+    """停靠后对环视合图的场景判断。found=None 表示未取得有效结果。"""
 
     found: Optional[bool]
-    image_score: Optional[float] = None
-    bbox_norm: Optional[Tuple[float, float, float, float]] = None
-    detection_error: str = ""
-    scoring_error: str = ""
+    confidence: float = 0.0
+    error: str = ""
     interaction_id: Optional[int] = None
-    # 目标存在的置信度，与探索方向的 image_score 独立；缺失表示检测输出无效。
-    confidence: Optional[float] = None
-    class_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -179,23 +162,15 @@ class TargetClue:
     pose: Pose2D
     timestamp_s: float
     map_frame_id: str
-    job_id: Optional[int] = None
-    view_id: Optional[int] = None
-    # 通过置信度规则的历史目标框；只属于该快照，不在后续新图上复用。
-    bbox_norm: Optional[Tuple[float, float, float, float]] = None
-    source: str = "vlm"
-    vlm_confidence: Optional[float] = None
-    yolo_confidence: Optional[float] = None
-    class_text: str = ""
+    job_id: int
+    class_text: str
 
 
 @dataclass(frozen=True)
 class ObjectLocalization:
-    """地图系物体位置；source 区分 RGB-D 定位与 bbox_obstacle/front_obstacle 假设。"""
+    """地图系物体位置。source 区分掩码、检测框深度与占用图射线估计。"""
 
     target_world_xy: Optional[Tuple[float, float]] = None
-    visibility: TargetVisibility = TargetVisibility.UNCERTAIN
-    vlm_confirmation: TargetConfirmation = TargetConfirmation.UNCERTAIN
     source: str = ""
     sample_count: int = 0
     reason: str = ""
@@ -215,11 +190,10 @@ class ObjectApproachState:
 
 @dataclass(frozen=True)
 class ObservationView:
-    """实际采集的水平视角；进入 observed_views 后才代表图像已完成语义检查。
+    """实际采集的水平视角。进入 observed_views 后才代表 YOLOE 已完成检测。
 
-    map_visible_world_xy 是地图可见视锥，用于原地覆盖复用和单图候选关联；
-    visible_world_xy 进一步
-    经过深度遮挡检查，用于跨位置复用。坐标单位米。
+    map_visible_world_xy 保存地图视线可见点，用于原地复用覆盖。
+    visible_world_xy 再剔除无法用深度确认可见的点，用于跨位置复用。坐标单位米。
     """
 
     pose: Pose2D
@@ -239,7 +213,7 @@ class FrontierCandidate:
     系方向（弧度）；frontier_cells 保存该前沿包含的全部栅格；
     frontier_cell_count 为其栅格数；frontier_span_m 为聚类完整栅格包围框的
     对角跨度（米）；path_distance_m 为沿路径到该点的距离（米）；
-    score 为新候选之间的探索优先级；deferred_order 非空时按暂存顺序恢复。"""
+    score 为新候选的几何优先级，deferred_order 非空时按暂存顺序恢复。"""
 
     candidate_id: str
     row: int
@@ -251,7 +225,6 @@ class FrontierCandidate:
     frontier_span_m: float
     path_distance_m: float
     score: float
-    semantic_score: Optional[float] = None
     deferred_order: Optional[Tuple[int, int]] = None
 
 
@@ -276,14 +249,6 @@ class BlockedFrontierRegion:
 
     region_id: str
     boundary_world_xy: Tuple[Tuple[float, float], ...]
-
-
-@dataclass(frozen=True)
-class FrontierScoreRequest:
-    """同帧选点的候选快照：只查询 candidates 的评分，deferred 保持暂存顺序。"""
-
-    candidates: Tuple[FrontierCandidate, ...]
-    deferred: Tuple[FrontierCandidate, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -316,7 +281,6 @@ class SearchPhase(Enum):
     """语义目标搜索的阶段。只保留异步视觉队列导航流程使用的阶段。"""
 
     SCANNING = "scanning"
-    EXPLORING = "exploring"
     BACKTRACKING = "backtracking"
     WAITING_FOR_SEMANTICS = "waiting_for_semantics"
     REVISITING_TARGET = "revisiting_target"
@@ -360,9 +324,9 @@ class SearchState:
     """语义目标搜索的周期状态。scan_headings_world_rad 为世界系扫描朝向
     序列，scan_views 按采集顺序保存本轮固定画面的覆盖，长度就是下一个扫描
     方向的下标；observation_history 按时间顺序保存实际探索移动。
-    observed_views 只记录已完成语义检查的视角。
-    pending_observation_views 单独保存待分析覆盖，仅用于避免重复采集。
-    pending_semantic_jobs 含在途、待接收结果、采样和排队线索，不是 HTTP 请求数。
+    observed_views 只记录 YOLOE 已完成检测的扫描视角。
+    pending_observation_views 单独保存待检测覆盖，仅用于避免重复采集。
+    pending_semantic_jobs 含在途、待接收结果、采样和排队线索。
     scan_observation_points 保存本轮局部待检查 Frontier 边界点，随扫描计划冻结；
     scan_local_point_count 是复用已检查覆盖前的局部可见 Frontier 点数。
     frontier_regions 保存当前有效区域及旧方向的暂存顺序；active_frontier_id
@@ -393,9 +357,7 @@ class SearchState:
     blocked_frontier_regions: Tuple[BlockedFrontierRegion, ...] = ()
     backtrack_node_id: Optional[str] = None
     branch_node_ids: Tuple[str, ...] = ()
-    asynchronous_perception: bool = False
     pending_semantic_jobs: int = 0
-    failed_semantic_jobs: int = 0
     active_target_clue: Optional[TargetClue] = None
     object_approach: ObjectApproachState = field(default_factory=ObjectApproachState)
     pending_observation_views: Tuple[ObservationView, ...] = ()
@@ -408,7 +370,6 @@ class NavigationStatus(Enum):
     INVALID_INPUT = "invalid_input"
     NO_SOLUTION = "no_solution"
     NEEDS_SCAN_CAPTURE = "needs_scan_capture"
-    NEEDS_FRONTIER_SCORES = "needs_frontier_scores"
     NEEDS_OBJECT_LOCALIZATION = "needs_object_localization"
     NEEDS_SCENE_CONFIRMATION = "needs_scene_confirmation"
     MISSING_DATA = "missing_data"
@@ -508,7 +469,6 @@ class NavigationResult:
     action: Optional[NavigationAction]
     debug: NavigationDebug
     state: SearchState
-    frontier_score_request: Optional[FrontierScoreRequest] = None
 
 
 def result(
@@ -518,7 +478,6 @@ def result(
     message: str,
     action: Optional[NavigationAction] = None,
     details: Optional[Mapping[str, Any]] = None,
-    frontier_score_request: Optional[FrontierScoreRequest] = None,
 ) -> NavigationResult:
     """集中构造单周期结果，使各行为只描述状态变化与请求的动作。
 
@@ -529,5 +488,4 @@ def result(
         action=action,
         debug=NavigationDebug(stage=stage, message=message, details=details or {}),
         state=state,
-        frontier_score_request=frontier_score_request,
     )

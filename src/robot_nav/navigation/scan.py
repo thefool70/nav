@@ -1,68 +1,54 @@
 """扫描：规划观察朝向、推进转向与采集请求，计算并复用视觉覆盖。
 
-阅读入口是 continue_scanning；采集上下文、朝向规划与覆盖计算紧随流程。
-设备取帧和逐图入队由 pipeline/navigation_loop.py 调用感知队列完成，搜索状态只由核心更新。"""
+从 continue_scanning 规划方向，prepare_scan_capture 计算本帧覆盖。
+运行层取帧并提交感知队列后，record_scanned_direction 推进扫描。"""
 
 from __future__ import annotations
 
 import math
 from bisect import bisect_right
-from dataclasses import replace, dataclass
-from typing import Any, Mapping, Optional, Tuple, Sequence, Iterable
+from dataclasses import replace
+from typing import Iterable, Optional, Sequence, Tuple
 
-from robot_nav.navigation.exploration import (
-    FrameFrontierCache,
-    FrontierExtraction,
-    refresh_frontier_regions,
-    extract_frame_frontiers,
-    tried_candidate_points,
-    filter_blocked_frontier_regions,
-    match_frontier_regions,
-    select_exploration_target,
-)
 from robot_nav.interfaces.geometry import (
+    WorldPoint,
+    camera_world_position,
+    grid_cell_center_to_world,
+    horizontal_camera_view,
     shortest_turn_to_heading,
     wrap_angle,
-    grid_cell_center_to_world,
+    world_point_key,
     world_point_to_robot,
     world_to_nearest_grid_cell,
 )
 from robot_nav.interfaces.types import (
     ActionKind,
     ActionPurpose,
+    Grid,
+    NavigationAction,
     NavigationFrame,
     NavigationResult,
     NavigationStatus,
+    ObservationView,
+    ObstacleMap,
     RelativePoseCommand,
     SearchPhase,
     SearchState,
-    NavigationAction,
     result,
-    BlockedFrontierRegion,
-    FrontierRegion,
-    ObservationView,
-    ObstacleMap,
 )
-from robot_nav.recording.timing import TimingSpans
+from robot_nav.navigation.exploration import (
+    FrameFrontierCache,
+    extract_frame_frontiers,
+    refresh_frontier_regions,
+    select_exploration_target,
+    tried_candidate_points,
+)
+from robot_nav.navigation.scan_state import reset_scan_after_move, scan_coverage_details
+from robot_nav.recording.timing import TimingSpans, measure_stage
 
 
 TURN_TOLERANCE_RAD = math.radians(5.0)
 HEADING_BIN_RAD = math.radians(2.0)
-
-
-@dataclass(frozen=True)
-class CaptureContext:
-    """提交帧时冻结的候选关联信息，避免后台读取变化中的搜索状态。"""
-
-    map_frame_id: str
-    tried_points: Tuple[Tuple[float, float], ...] = ()
-    blocked_regions: Tuple[BlockedFrontierRegion, ...] = ()
-    regions: Tuple[FrontierRegion, ...] = ()
-    next_region_id: int = 0
-    observation_points: Tuple[Tuple[float, float], ...] = ()
-
-
-WorldPoint = Tuple[float, float]
 OBSERVATION_RANGE_M = 4.0
 OBSERVATION_SPACING_M = 0.25
 MIN_OBSERVATION_DISTANCE_M = 0.5
@@ -147,6 +133,26 @@ def continue_scanning(
     )
 
 
+def prepare_scan_capture(
+    frame: NavigationFrame,
+    state: SearchState,
+    *,
+    timings: Optional[TimingSpans] = None,
+    frontier_cache: Optional[FrameFrontierCache] = None,
+) -> ObservationView:
+    """合并扫描计划中的观察点和拍摄时的可见边界，不修改移动候选或区域历史。"""
+    tried_points = tried_candidate_points(state.observation_history)
+    with measure_stage(timings, "snapshot.frontier_preview"):
+        frontiers = extract_frame_frontiers(frame, tried_points, cache=frontier_cache, timings=timings)
+    with measure_stage(timings, "snapshot.observation_points"):
+        points = frontier_observation_points(frame, frontiers.boundary_cells)
+    with measure_stage(timings, "snapshot.coverage"):
+        # 计划开始时冻结的观察点也要登记，即使转向后当前边界已变化。
+        return capture_observation_view(
+            frame, observation_points=state.scan_observation_points + points,
+        )
+
+
 def record_scanned_direction(
     frame: NavigationFrame,
     state: SearchState,
@@ -162,9 +168,9 @@ def record_scanned_direction(
             frame, scanned_state,
             timings=timings, frontier_cache=frontier_cache,
         )
-    # 本轮采集结束便进入探索；已有语义结果由运行层补充，不在这里等待模型。
+    # 末张扫描提交后直接按地图选点，检测结果由运行层在后续周期接收。
     return select_exploration_target(
-        frame, replace(scanned_state, phase=SearchPhase.EXPLORING),
+        frame, scanned_state,
         timings=timings, frontier_cache=frontier_cache,
     )
 
@@ -176,47 +182,6 @@ def recover_scan_turn(state: SearchState, reason: str) -> NavigationResult:
         "扫描转向未完成，按实际朝向和已有观察记录重新规划剩余视角。",
         details={"reason": str(reason)},
     )
-
-
-def reset_scan_after_move(state: SearchState) -> SearchState:
-    """移动命令完成后，延迟到下一帧再按新的真实朝向建立扫描。"""
-    return replace(
-        state,
-        phase=SearchPhase.SCANNING,
-        scan_headings_world_rad=(),
-        scan_views=(),
-        scan_observation_points=(),
-        scan_local_point_count=0,
-        backtrack_node_id=None,
-        active_target_clue=None,
-    )
-
-
-# 冻结采样上下文
-
-
-def capture_context(frame: NavigationFrame, state: SearchState) -> CaptureContext:
-    """冻结筛选与关联候选需要的历史，不把完整导航状态交给队列。"""
-    return CaptureContext(frame.obstacle_map.frame_id,
-                          tried_candidate_points(state.observation_history),
-                          state.blocked_frontier_regions, state.frontier_regions,
-                          state.next_frontier_region_id, state.scan_observation_points)
-
-
-def preview_capture_frontiers(
-    frame: NavigationFrame, context: Optional[CaptureContext],
-    *, timings=None, frontier_cache=None,
-) -> FrontierExtraction:
-    """同时返回完整扫描边界与已关联候选；不提交区域 ID 或状态变化。"""
-    if context is None or context.map_frame_id != frame.obstacle_map.frame_id:
-        raise ValueError("采样帧缺少同一地图的候选上下文")
-    extraction = extract_frame_frontiers(frame, context.tried_points,
-                                        cache=frontier_cache, timings=timings)
-    candidates, _ = filter_blocked_frontier_regions(
-        frame.obstacle_map, extraction.candidates, context.blocked_regions)
-    candidates, _, _ = match_frontier_regions(
-        frame.obstacle_map, candidates, context.regions, context.next_region_id)
-    return replace(extraction, candidates=candidates)
 
 
 # 观察朝向规划
@@ -263,7 +228,6 @@ def frontier_observation_points(
     扫描传入移动筛选前的完整边界；距离和地图遮挡仍限制可观察范围。
     """
     origin = camera_world_position(frame)
-    visibility_map = _visibility_map(frame)
     points = {
         grid_cell_center_to_world(row, col, frame.obstacle_map)
         for row, col in frontier_cells
@@ -271,7 +235,7 @@ def frontier_observation_points(
     return tuple(
         point for point in sorted(points)
         if 0.10 < math.dist(origin, point) <= OBSERVATION_RANGE_M
-        and _has_map_line_of_sight(visibility_map, origin, point)
+        and _has_map_line_of_sight(frame.obstacle_map, origin, point)
     )
 
 
@@ -286,35 +250,34 @@ def unobserved_observation_points(
     checked_directions = set()
     for view in views:
         for point in view.visible_world_xy:
-            coverage.setdefault(tuple(point), []).append(view)
+            coverage.setdefault(world_point_key(point), []).append(view)
         # 同一位置已经检查过此视锥，无需为仍被遮挡的点重复拍摄。
         # 新露出的点不在旧视锥的地图可见点列表中，仍然会补查。
         if math.dist(_view_origin(view), origin) <= SAME_POSITION_REUSE_M:
-            checked_directions.update(tuple(point) for point in view.map_visible_world_xy)
+            checked_directions.update(world_point_key(point) for point in view.map_visible_world_xy)
     return tuple(
         point for point in points
-        if point not in checked_directions
-        and not any(_similar_viewpoint(point, origin, view) for view in coverage.get(point, ()))
+        if world_point_key(point) not in checked_directions
+        and not any(_similar_viewpoint(point, origin, view) for view in coverage.get(world_point_key(point), ()))
     )
 
 
 def capture_observation_view(
     frame: NavigationFrame,
     *,
-    observation_points: Sequence[WorldPoint] = (),
+    observation_points: Sequence[WorldPoint],
 ) -> ObservationView:
-    """冻结当前图像的覆盖；调用方仅在语义检查成功后将它加入 observed_views。"""
+    """冻结当前图像的覆盖，扫描图完成检测后才登记为已检查。"""
     camera_center_offset_rad, horizontal_fov_rad = horizontal_camera_view(frame)
     origin = camera_world_position(frame)
     heading = frame.pose.yaw_rad + camera_center_offset_rad
-    visibility_map = _visibility_map(frame)
     depth_available = _aligned_depth_available(frame)
     map_points = set(_local_coverage_points(frame))
     # Frontier 格心未必落在固定采样网格上，显式记录才能按同一点复用检查结果。
     map_points.update(
         point for point in observation_points
         if 0.10 < math.dist(origin, point) <= OBSERVATION_RANGE_M
-        and _has_map_line_of_sight(visibility_map, origin, point)
+        and _has_map_line_of_sight(frame.obstacle_map, origin, point)
     )
     in_view = tuple(
         point for point in sorted(map_points)
@@ -335,59 +298,6 @@ def capture_observation_view(
         visible_world_xy=visible,
         map_visible_world_xy=in_view,
         depth_coverage_available=depth_available,
-    )
-
-
-def camera_world_position(frame: NavigationFrame) -> WorldPoint:
-    """返回相机光心的世界平面位置，包含安装平移。"""
-    extrinsics = frame.camera_extrinsics_in_robot
-    cosine, sine = math.cos(frame.pose.yaw_rad), math.sin(frame.pose.yaw_rad)
-    return (
-        frame.pose.x_m + cosine * extrinsics.forward_m - sine * extrinsics.left_m,
-        frame.pose.y_m + sine * extrinsics.forward_m + cosine * extrinsics.left_m,
-    )
-
-
-def scan_coverage_details(state: SearchState) -> Mapping[str, Any]:
-    """保留本轮规划时的覆盖数量，首次图像同周期完成时也可在日志中查看。"""
-    return {
-        "local_observation_point_count": state.scan_local_point_count,
-        "pending_observation_view_count": len(state.pending_observation_views),
-        "blocked_frontier_region_count": len(state.blocked_frontier_regions),
-        "observation_point_count": len(state.scan_observation_points),
-        "reused_observation_point_count": max(
-            0, state.scan_local_point_count - len(state.scan_observation_points)
-        ),
-    }
-
-
-def horizontal_camera_view(frame: NavigationFrame) -> Tuple[float, float]:
-    """返回相机水平视场中心相对底盘的偏角，以及完整水平 FOV。"""
-    intrinsics = frame.camera_intrinsics
-    if intrinsics is None:
-        raise ValueError("缺少相机内参")
-    if not math.isfinite(intrinsics.fx) or float(intrinsics.fx) <= 0.0:
-        raise ValueError("相机 fx 必须为正有限值")
-    if not math.isfinite(intrinsics.cx):
-        raise ValueError("相机 cx 必须为有限值")
-
-    width = _camera_image_width(frame)
-    focal_length = float(intrinsics.fx)
-    principal_x = float(intrinsics.cx)
-    left_pixels = principal_x + 0.5
-    right_pixels = width - 0.5 - principal_x
-    if left_pixels <= 0.0 or right_pixels <= 0.0:
-        raise ValueError("相机 cx 必须位于图像水平范围内")
-
-    left_extent = math.atan2(left_pixels, focal_length)
-    right_extent = math.atan2(right_pixels, focal_length)
-    intrinsic_center_offset = (left_extent - right_extent) / 2.0
-    camera_yaw = frame.camera_extrinsics_in_robot.yaw_rad
-    if not math.isfinite(camera_yaw):
-        raise ValueError("相机 yaw 外参必须为有限值")
-    return (
-        float(camera_yaw) + intrinsic_center_offset,
-        left_extent + right_extent,
     )
 
 
@@ -478,7 +388,6 @@ def _total_turn_distance(
 def _local_coverage_points(frame: NavigationFrame) -> Tuple[WorldPoint, ...]:
     """采样当前图像可记录的局部覆盖；这些点本身不用于发起扫描。"""
     origin = camera_world_position(frame)
-    visibility_map = _visibility_map(frame)
     spacing = OBSERVATION_SPACING_M
     points = []
     for ix in range(
@@ -493,11 +402,11 @@ def _local_coverage_points(frame: NavigationFrame) -> Tuple[WorldPoint, ...]:
             distance = math.dist(origin, point)
             if (
                 MIN_OBSERVATION_DISTANCE_M <= distance <= OBSERVATION_RANGE_M
-                and _has_map_line_of_sight(visibility_map, origin, point)
+                and _has_map_line_of_sight(frame.obstacle_map, origin, point)
             ):
                 points.append(point)
     # 记录首层未知边界的覆盖，后续地图公开时可复用；不推测边界后方可见。
-    points.extend(_visible_unknown_boundary_points(visibility_map, origin))
+    points.extend(_visible_unknown_boundary_points(frame.obstacle_map, origin))
     return tuple(sorted(set(points)))
 
 
@@ -523,11 +432,6 @@ def _visible_unknown_boundary_points(
             ):
                 points.append(point)
     return tuple(points)
-
-
-def _visibility_map(frame: NavigationFrame) -> ObstacleMap:
-    """视觉射线使用未膨胀遮挡图，避免把机器人净空带当作真实障碍。"""
-    return frame.visibility_map if frame.visibility_map is not None else frame.obstacle_map
 
 
 def _has_map_line_of_sight(
@@ -560,12 +464,12 @@ def _has_map_line_of_sight(
     return True
 
 
-def _free_cell(grid, cell: Tuple[int, int]) -> bool:
+def _free_cell(grid: Grid, cell: Tuple[int, int]) -> bool:
     row, col = cell
-    return (
-        0 <= row < len(grid) and 0 <= col < len(grid[0])
-        and grid[row][col] is not None and grid[row][col] <= 0.5
-    )
+    if not (0 <= row < len(grid) and 0 <= col < len(grid[0])):
+        return False
+    value = grid[row][col]
+    return value is not None and value <= 0.5
 
 
 def _view_origin(view: ObservationView) -> WorldPoint:
@@ -640,14 +544,3 @@ def _depth_supports_point(frame: NavigationFrame, point: WorldPoint) -> bool:
             ):
                 return False
     return True
-
-
-def _camera_image_width(frame: NavigationFrame) -> int:
-    """返回与相机内参对应的图像宽度；优先使用 RGB，随后使用对齐深度。"""
-    image = frame.rgb if frame.rgb is not None else frame.depth
-    if image is None:
-        raise ValueError("缺少 RGB 或深度图像尺寸")
-    width = len(image[0]) if image else 0
-    if width < 1:
-        raise ValueError("相机图像宽度必须大于零")
-    return width

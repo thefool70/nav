@@ -1,50 +1,51 @@
 # robot-nav
 
-零样本目标导航研究项目：给定一个物体或场景名称，让机器人通过观察和探索寻找目标。
-使用 YOLOE 和视觉语言模型理解画面，结合地图选择探索方向、定位目标并接近。
+机器人沿地图前沿探索，用 YOLOE 检测物体。找沙发时，定位并靠近沙发就能完成任务，无需大模型。
+找厨房时，机器人先寻找[预设的关联物体](src/robot_nav/perception/models/yoloe_targets.json)，如冰箱。只有停靠并环视后，才请视觉大模型确认是否已进入厨房。
 
-目前支持 **Habitat 仿真**和**思岚 Hermes + D435i 真机**，两者共用导航算法。
-新底盘通过适配层接入；V550 尚未实现。
+[思岚 Hermes + D435i](docs/hermes.md) 和 [Habitat 仿真](docs/habitat.md) 共用搜索算法。
+真机使用 Hermes 提供的位姿和激光测距，上层自行维护一张占用地图。
 
-## 项目目录
+## 从这里开始
 
-```text
-nav/
-├── src/robot_nav/   导航算法、感知、设备适配与运行流程
-├── configs/         运行配置
-├── deployment/      环境安装与启动脚本
-├── docs/            架构、算法和使用说明
-├── data/            场景、模型、标定与运行记录
-└── archive/         归档材料
-```
-
-## 阅读入口
-
-| 想了解什么 | 从这里开始 |
+| 目的 | 入口 |
 | --- | --- |
-| 代码分为哪些部分、如何协作 | [架构说明](docs/architecture.md) |
-| 没找到目标时往哪走、找到线索后怎么办 | [算法说明](docs/algorithm.md) |
-| 在思岚底盘运行 | [Hermes 使用说明](docs/hermes.md) |
-| 在仿真中运行 | [Habitat 使用说明](docs/habitat.md) |
-| 接入新的底盘 | [底盘接口](docs/chassis-interface.md) |
+| 在随车笔记本检查连接 | [启动相机发布器和只读预检](docs/hermes.md#在随车笔记本运行导航) |
+| 在开发机连接真机 | [转发设备](docs/hermes.md#在开发机运行并转发设备) 或 [USB 直连](docs/hermes.md#开发机-usb-直连) |
+| 运行仿真 | [Habitat 环境与运行](docs/habitat.md) |
+| 理解架构 | [算法分层](docs/architecture.md) · [代码如何协作](docs/architecture.md#代码如何协作) · [跟着机器人找厨房](docs/architecture.md#跟着机器人找厨房) |
+| 深入了解导航 | [搜索与恢复](docs/algorithm.md) · [底盘接口](docs/chassis-interface.md) |
+
+**只检查设备时用 `--preflight-only`。** 正式导航需显式传入 `--enable-motion`，
+会取消已有底盘任务、清空底盘地图，默认先前移 1 m。
 
 ## 安装入口
 
-Hermes 的基础 Python 环境：
+已部署的随车笔记本直接使用项目中的 `.venv`。新建 Hermes 开发环境时，在仓库根目录执行
 
 ```bash
 micromamba env create -f deployment/environment.yml
 micromamba activate robot-nav
-python -m pip install -e .
+# 使用相机发布器时安装这一组，USB 直连时改为 '.[hermes,visualization]'
+python -m pip install -e '.[remote-camera,visualization]'
 ```
 
-随后按使用说明准备设备依赖、模型和相机标定。Habitat 使用独立环境，按其使用说明安装。
-`deployment/` 的环境文件管理 Python 环境，`pyproject.toml` 定义项目包与依赖。
+上述命令安装导航程序。正式搜索还需[准备模型和相机参数](docs/hermes.md#准备环境和模型)。
+Habitat 使用独立环境，见[仿真指南](docs/habitat.md)。
 
 ## 统一运行配置
 
-在项目根目录运行，默认读取 `configs/navigation.json`；命令行参数覆盖配置文件。
-配置文件中的相对路径以该文件所在目录为基准，命令行路径以当前目录为基准。
+从项目根目录运行。配置按下表顺序加载，后面的同名字段优先。
 
-场景、模型和标定需自行准备，运行记录默认保存在 `data/run_logs/`。
-具体启动、停止和查看结果的方法见对应环境的使用说明。
+| 顺序 | 文件或参数 | 用途 |
+| --- | --- | --- |
+| 1 | [configs/navigation.json](configs/navigation.json) | 任务、模型、日志 |
+| 2 | [hermes.json](configs/hermes.json) 或 [habitat.json](configs/habitat.json) | 当前平台的参数 |
+| 3 | 同目录可选的 `hermes.local.json` 或 `habitat.local.json` | 本机差异，沿用原分组，Git 忽略 |
+| 4 | 命令行完整选项 | 仅本次运行生效 |
+
+`--config` 指定公共文件，平台与本机文件从同一目录读取。配置里的相对路径以配置目录为基准，
+命令行里的相对路径以当前目录为基准。随车配置示例见 [hermes.onboard.example.json](configs/hermes.onboard.example.json)。
+
+算法与运行代码在 `src/robot_nav/`，环境和启动脚本在 `deployment/`。
+本机的模型、场景和记录放在 `data/`，默认日志目录为 `data/run_logs/`。

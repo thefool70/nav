@@ -1,7 +1,6 @@
 """持续接收随车端 RGB-D + 同步位姿；逐包交付检测，导航读取最新完整包。"""
 
 import importlib
-import math
 import threading
 import time
 
@@ -16,10 +15,6 @@ class RemoteD435iCamera:
     """
 
     def __init__(self, endpoint, *, topic="rgbd.pose", timeout_s=3.0, on_capture=None):
-        if not endpoint.startswith("ipc:///"):
-            raise ValueError("相机地址必须为绝对路径 ZMQ ipc:/// 地址")
-        if not topic or not math.isfinite(timeout_s) or timeout_s <= 0:
-            raise ValueError("相机 topic 不能为空，等待时间必须为正有限秒数")
         try:
             self._zmq = importlib.import_module("zmq")
             self._msgpack = importlib.import_module("msgpack")

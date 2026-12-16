@@ -11,9 +11,10 @@ import os
 from pathlib import Path
 from typing import Optional, Sequence
 
+from robot_nav.interfaces.types import SearchMode
+from robot_nav.perception.models.vlm_client import is_local_qwen
 from robot_nav.pipeline.cli import parse_arguments
 from robot_nav.pipeline.launch import run_entries
-from robot_nav.perception.models.ollama_warmup import is_local_qwen
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -22,12 +23,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     # 本机 Ollama 无需凭据，也不读取或转发终端中遗留的云端密钥。
     api_key = ""
-    if (not args.preflight_only and not args.debug_random_score
+    if (not args.preflight_only and args.search_mode == SearchMode.SCENE.value
             and not is_local_qwen(args.vlm_endpoint, args.vlm_model, args.vlm_api_format)):
         api_key = _resolve_vlm_api_key()
         if not api_key:
             parser.error(
-                "缺少视觉模型凭据：设置 ROBOT_NAV_VLM_API_KEY，"
+                "场景确认缺少视觉模型凭据：设置 ROBOT_NAV_VLM_API_KEY，"
                 "或先用 opencode auth login 登录 OpenCode Go"
             )
     return run_entries(args, api_key)

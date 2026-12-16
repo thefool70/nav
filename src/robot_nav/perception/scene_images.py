@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from robot_nav.perception.vlm_analysis import VlmInputImage
+from robot_nav.perception.scene_confirmation import VlmInputImage
 
 
 def scene_contact_sheet(views) -> VlmInputImage:

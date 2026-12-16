@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict, replace
+from dataclasses import dataclass, asdict, replace
 from itertools import chain
 from typing import Optional, Tuple
 
 import numpy as np
 
 from robot_nav.interfaces.types import (CameraExtrinsics, CameraIntrinsics, NavigationFrame, Pose2D,
-                           RgbImage, ObservationView, TargetObservation)
-from robot_nav.perception.vlm_analysis import VlmInputImage
+                           ObservationView, TargetObservation)
 
 
 @dataclass(frozen=True)
@@ -22,8 +21,7 @@ class BufferedScanImage:
     rgb_bytes: bytes
     pose: Pose2D
     intrinsics: CameraIntrinsics
-    camera_yaw_rad: float
-    camera_extrinsics_in_robot: CameraExtrinsics = field(default_factory=CameraExtrinsics)
+    camera_extrinsics_in_robot: CameraExtrinsics
 
 
 @dataclass(frozen=True)
@@ -43,26 +41,14 @@ def buffer_scan_image(
 ) -> BufferedScanImage:
     """保留原始分辨率与同帧标定，让归一化框直接对应历史 RGB-D。"""
     if frame.rgb is None or frame.camera_intrinsics is None:
-        raise ValueError("Frontier 评分需要 RGB 和相机内参")
-    packed = pack_rgb_image(frame.rgb)
+        raise ValueError("目标检测需要 RGB 和相机内参")
     return BufferedScanImage(
-        width_px=packed.width_px,
-        height_px=packed.height_px,
-        rgb_bytes=packed.rgb_bytes,
+        width_px=len(frame.rgb[0]),
+        height_px=len(frame.rgb),
+        rgb_bytes=bytes(chain.from_iterable(chain.from_iterable(frame.rgb))),
         pose=frame.pose,
         intrinsics=frame.camera_intrinsics,
-        camera_yaw_rad=frame.camera_extrinsics_in_robot.yaw_rad,
         camera_extrinsics_in_robot=frame.camera_extrinsics_in_robot,
-    )
-
-
-def pack_rgb_image(image: RgbImage) -> VlmInputImage:
-    """按行打包已由 Adapter 规范化的 RGB，避免逐通道 Python 调用与赋值。"""
-    pixels = chain.from_iterable(image)
-    return VlmInputImage(
-        width_px=len(image[0]),
-        height_px=len(image),
-        rgb_bytes=bytes(chain.from_iterable(pixels)),
     )
 
 
@@ -96,7 +82,7 @@ def clue_frame(view: CapturedView, current: NavigationFrame) -> NavigationFrame:
 
 
 def view_trace(view: CapturedView):
-    """画面编号、拍摄时间与机器人位姿用于关联 VLM 请求，不携带覆盖点大数组。"""
+    """按画面编号和拍摄时间关联检测与环视记录，不携带覆盖点大数组。"""
     return {"view_id": 1, "map_frame_id": view.map_frame_id,
             "timestamp_s": view.coverage.timestamp_s, "pose": asdict(view.coverage.pose),
             "heading_world_rad": view.coverage.camera_heading_world_rad}

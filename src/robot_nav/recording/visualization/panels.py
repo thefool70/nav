@@ -10,15 +10,13 @@ import numpy as np
 
 from robot_nav.interfaces.geometry import action_command
 from robot_nav.interfaces.types import (
-    MaskImage,
     NavigationFrame,
     NavigationResult,
     SearchDirectionState,
-    TargetObservation,
 )
-from robot_nav.perception.vlm_analysis import VlmInteraction
+from robot_nav.perception.scene_confirmation import VlmInteraction
 from robot_nav.recording.visualization.view_geometry import command_world_vector
-from robot_nav.recording.visualization.vlm_trace import context_text
+from robot_nav.recording.visualization.perception_trace import context_text
 
 BBOX_RGB = (0, 255, 80)
 STATUS_IMAGE_WIDTH = 560
@@ -52,7 +50,7 @@ def vlm_card_text(interaction: VlmInteraction) -> str:
     parts = [
         (
             f"VLM R{interaction.interaction_id} | "
-            f"{interaction.task} | {_vlm_card_status(interaction)}"
+            f"scene confirmation | {_vlm_card_status(interaction)}"
         )
     ]
     for title, body in _vlm_card_sections(interaction):
@@ -73,7 +71,8 @@ def render_vlm_interaction_card(
     """把完整 VLM 交互和输入图渲染为一张 CJK 卡片。"""
     from PIL import Image, ImageDraw
 
-    input_image = _vlm_input_pil_image(font, interaction)
+    packed = interaction.image
+    input_image = Image.frombytes("RGB", (packed.width_px, packed.height_px), packed.rgb_bytes)
     max_inner_width = VLM_CARD_MAX_WIDTH - 2 * VLM_CARD_PADDING_PX
     if input_image.width > max_inner_width:
         scale = max_inner_width / input_image.width
@@ -120,7 +119,7 @@ def render_vlm_interaction_card(
         (VLM_CARD_PADDING_PX, y),
         (
             f"VLM R{interaction.interaction_id} | "
-            f"{interaction.task} | {_vlm_card_status(interaction)}"
+            f"scene confirmation | {_vlm_card_status(interaction)}"
         ),
         font=font,
         fill=VLM_CARD_TITLE_RGB,
@@ -198,12 +197,10 @@ def motion_status_text(
         ),
     ]
     headings = result.state.scan_headings_world_rad
-    if result.state.asynchronous_perception:
-        lines.append(
-            f"semantic pending={result.state.pending_semantic_jobs} "
-            f"failed={result.state.failed_semantic_jobs} "
-            f"queued views={len(result.state.pending_observation_views)}"
-        )
+    lines.append(
+        f"YOLOE pending={result.state.pending_semantic_jobs} "
+        f"queued views={len(result.state.pending_observation_views)}"
+    )
     if result.state.active_target_clue is not None:
         lines.append(f"target clue: {result.state.active_target_clue.clue_id}")
     approach = result.state.object_approach
@@ -213,10 +210,9 @@ def motion_status_text(
             f"moves={len(approach.tried_positions)} depth points={approach.target.sample_count}"
         )
     planning = result.debug.details
-    if "standoff_map" in planning:
+    if "standoff_clearance_m" in planning:
         lines.append(
-            f"standoff map={planning['standoff_map']} "
-            f"clearance={planning['standoff_clearance_m']:.2f}m "
+            f"standoff clearance={planning['standoff_clearance_m']:.2f}m "
             f"candidates={planning['standoff_candidate_count']}"
         )
         if "standoff_distance_m" in planning:
@@ -346,7 +342,6 @@ def ascii_only(text: str) -> str:
 def status_lines(
     target_text: str,
     frame: NavigationFrame,
-    observation: Optional[TargetObservation],
     result: NavigationResult,
 ) -> List[str]:
     """构造按决策顺序组织的状态面板，避免直接打印难读的 details 字典。"""
@@ -380,8 +375,10 @@ def status_lines(
 
     lines.extend(_scan_status_lines(result))
     lines.extend(_frontier_status_lines(result.debug.details))
-    lines.extend(_observation_status_lines(frame, observation))
     lines.extend(_history_status_lines(result))
+    lines.append("gray=unknown, white=free, black=obstacle")
+    if frame.obstacle_map.clearance_m or frame.obstacle_map.virtual_walls:
+        lines.append("tan=clearance band, magenta=virtual wall")
     lines.extend(
         (
             "map legend: robot=blue, frontier=green, selected=yellow, "
@@ -393,30 +390,17 @@ def status_lines(
     return lines
 
 
-def target_mask_to_numpy(mask: MaskImage) -> Optional[np.ndarray]:
-    """把矩形二维掩码转换为 bool 数组；非法输入返回 None。"""
-    try:
-        mask_array = np.asarray(mask, dtype=bool)
-    except (TypeError, ValueError):
-        return None
-    if mask_array.ndim != 2 or mask_array.size == 0:
-        return None
-    return mask_array
-
-
 def _scan_status_lines(result):
     """汇总队列计数、扫描计划与覆盖情况。"""
     lines = []
     details = result.debug.details
-    if result.state.asynchronous_perception:
-        lines.append(
-            "semantic queue: "
-            f"pending={result.state.pending_semantic_jobs}, "
-            f"finished={details.get('semantic_finished', 0)}, "
-            f"failed={result.state.failed_semantic_jobs}, "
-            f"active={details.get('semantic_active_job')}, "
-            f"pending views={len(result.state.pending_observation_views)}"
-        )
+    lines.append(
+        "YOLOE queue: "
+        f"pending={result.state.pending_semantic_jobs}, "
+        f"finished={details.get('semantic_finished', 0)}, "
+        f"active={details.get('semantic_active_job')}, "
+        f"pending views={len(result.state.pending_observation_views)}"
+    )
     if "scan_heading_count" in details:
         target_heading_deg = math.degrees(
             float(details.get("target_heading_world_rad", 0.0))
@@ -468,19 +452,11 @@ def _frontier_status_lines(details):
             None,
         )
         if selected is not None:
-            semantic_score = selected["semantic_score"]
-            semantic_text = (
-                "none"
-                if semantic_score is None
-                else f"{float(semantic_score):.2f}"
-            )
             lines.append(
                 "selected frontier: "
                 f"{selected_id}, rank=1/{details.get('candidate_count')}, "
                 f"path={float(selected['path_distance_m']):.2f} m, "
                 f"span={float(selected['frontier_span_m']):.2f} m, "
-                f"vlm={semantic_text}, "
-                f"semantic bonus={float(selected['semantic_bonus']):.2f}, "
                 f"deferred order={selected.get('deferred_order')}, "
                 f"score={float(selected['score']):.2f}"
             )
@@ -492,47 +468,6 @@ def _frontier_status_lines(details):
     ]
     if context:
         lines.append("context: " + ", ".join(context))
-
-    return lines
-
-
-def _observation_status_lines(frame, observation):
-    """展示目标检测与掩码尺寸，不参与定位决策。"""
-    lines = []
-    if observation is not None:
-        lines.append(f"visibility: {observation.visibility.value}")
-        if observation.source:
-            confidence = (
-                "none"
-                if observation.confidence is None
-                else f"{observation.confidence:.3f}"
-            )
-            lines.append(
-                f"detector: source={observation.source}, confidence={confidence}"
-            )
-        if observation.target_mask is not None:
-            mask = target_mask_to_numpy(observation.target_mask)
-            if mask is None:
-                lines.append("yoloe mask: invalid")
-            elif (
-                frame.rgb is not None
-                and len(frame.rgb) > 0
-                and len(frame.rgb[0]) > 0
-                and mask.shape != (len(frame.rgb), len(frame.rgb[0]))
-            ):
-                lines.append(
-                    "yoloe mask: size mismatch, "
-                    f"mask={mask.shape[1]}x{mask.shape[0]}, "
-                    f"rgb={len(frame.rgb[0])}x{len(frame.rgb)}"
-                )
-            else:
-                lines.append(
-                    "yoloe mask: magenta overlay, "
-                    f"size={mask.shape[1]}x{mask.shape[0]}, "
-                    f"foreground={int(np.count_nonzero(mask))} px"
-                )
-        if observation.reason:
-            lines.append(f"observation: {observation.reason}")
 
     return lines
 
@@ -590,7 +525,6 @@ def _vlm_request_metadata(interaction: VlmInteraction) -> str:
     return "\n".join(
         (
             f"interaction_id: {interaction.interaction_id}",
-            f"task: {interaction.task}",
             f"endpoint: {interaction.endpoint_url}",
             f"model: {interaction.model}",
             f"api_format: {interaction.api_format}",
@@ -637,58 +571,8 @@ def _vlm_card_status(interaction: VlmInteraction) -> str:
     if interaction.phase == "request":
         return "等待模型返回"
     if interaction.error:
-        return "已返回（含请求或解析错误，查看有效结果）"
+        return "场景确认失败，请查看错误详情"
     return "已完成"
-
-
-def _vlm_input_pil_image(font: object, interaction: VlmInteraction):
-    """还原模型实际输入 RGB，并可选叠加解析成功的目标框。"""
-    from PIL import Image, ImageDraw
-
-    packed = interaction.image
-    rgb = np.frombuffer(packed.rgb_bytes, dtype=np.uint8).reshape(
-        packed.height_px,
-        packed.width_px,
-        3,
-    )
-    image = Image.fromarray(rgb.copy(), mode="RGB")
-    if interaction.bbox_norm is None:
-        return image
-
-    x_min, y_min, x_max, y_max = interaction.bbox_norm
-    left = max(0, min(image.width - 1, round(x_min * image.width)))
-    top = max(0, min(image.height - 1, round(y_min * image.height)))
-    right = max(0, min(image.width - 1, round(x_max * image.width)))
-    bottom = max(0, min(image.height - 1, round(y_max * image.height)))
-    draw = ImageDraw.Draw(image)
-    line_width = max(2, round(min(image.width, image.height) / 120))
-    draw.rectangle(
-        (left, top, right, bottom),
-        outline=BBOX_RGB,
-        width=line_width,
-    )
-    label = "VLM 目标定位"
-    label_box = draw.textbbox((0, 0), label, font=font)
-    label_width = label_box[2] - label_box[0] + 8
-    label_height = label_box[3] - label_box[1] + 6
-    label_left = min(left, max(0, image.width - label_width))
-    label_top = max(0, top - label_height)
-    draw.rectangle(
-        (
-            label_left,
-            label_top,
-            label_left + label_width,
-            label_top + label_height,
-        ),
-        fill=(15, 45, 30),
-    )
-    draw.text(
-        (label_left + 4, label_top + 2),
-        label,
-        font=font,
-        fill=BBOX_RGB,
-    )
-    return image
 
 
 def _wrap_multiline_text(

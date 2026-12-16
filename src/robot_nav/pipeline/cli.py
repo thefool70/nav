@@ -4,27 +4,32 @@ import argparse
 import math
 import sys
 from pathlib import Path
+
 from robot_nav.interfaces.types import SearchMode
+from robot_nav.pipeline.config import DEFAULT_CONFIG, apply_config, load_config
 
 
 def parse_arguments(argv=None):
     """配置文件提供默认值，显式 CLI 参数覆盖；--config 可放在子命令前后。"""
-    from robot_nav.pipeline.config import load_config, apply_config
-
     argv = list(sys.argv[1:] if argv is None else argv)
     selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    selector.add_argument("--config", type=Path, default=Path("configs/navigation.json"))
+    selector.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     selected, remaining = selector.parse_known_args(argv)
     parser, subparsers = _build_parser()
-    parser.add_argument("--config", help="统一 JSON 配置文件，默认当前目录 configs/navigation.json")
-    if "--help" in argv or "-h" in argv:
+    parser.add_argument("--config", default=argparse.SUPPRESS,
+                        help="公共配置路径，同目录读取所选平台配置及可选的本机覆盖")
+    # 帮助、缺失或非法的子命令由 argparse 自己处理，不打开配置文件。
+    if not remaining or remaining[0] not in subparsers or "--help" in argv or "-h" in argv:
         return parser, parser.parse_args(remaining)
+    adapter = remaining[0]
+    config = selected.config.resolve()
     try:
-        apply_config(subparsers, load_config(selected.config), selected.config.resolve().parent)
+        values, sources = load_config(config, adapter)
+        apply_config(subparsers[adapter], values, config.parent)
     except (ValueError, OSError) as exc:
-        parser.error(f"配置 {selected.config} 无效：{exc}")
+        parser.error(f"运行配置无效：{exc}")
     args = parser.parse_args(remaining)
-    args.config = selected.config.resolve()
+    args.config_files = list(sources)
     _validate_arguments(parser, args)
     if args.object_python is None:
         args.object_python = _default_object_python()
@@ -33,7 +38,7 @@ def parse_arguments(argv=None):
 
 def _build_parser():
     """定义仿真与真机运行入口的参数。"""
-    parser = argparse.ArgumentParser(description="运行机器人语义目标搜索")
+    parser = argparse.ArgumentParser(description="运行机器人语义目标搜索", allow_abbrev=False)
     adapters = parser.add_subparsers(dest="adapter", required=True)
 
     _add_habitat_parser(adapters)
@@ -43,7 +48,7 @@ def _build_parser():
 
 def _add_habitat_parser(adapters):
     """仿真场景、起点与渲染参数。"""
-    habitat = adapters.add_parser("habitat", help="使用 Habitat-Sim Adapter")
+    habitat = adapters.add_parser("habitat", allow_abbrev=False, help="使用 Habitat-Sim Adapter")
     habitat.add_argument("--scene", help="Habitat .glb 场景路径")
     habitat.set_defaults(preflight_only=False)
     _add_navigation_arguments(habitat)
@@ -62,7 +67,7 @@ def _add_habitat_parser(adapters):
 def _add_hermes_parser(adapters):
     """真机连接、外参、运动约束与只读预检参数。"""
     hermes = adapters.add_parser(
-        "hermes", help="使用 SLAMTEC Hermes 与本机或随车笔记本 D435i"
+        "hermes", allow_abbrev=False, help="使用 SLAMTEC Hermes 与本机或随车笔记本 D435i"
     )
     _add_navigation_arguments(hermes)
     hermes.add_argument(
@@ -75,7 +80,7 @@ def _add_hermes_parser(adapters):
     )
     hermes.add_argument(
         "--camera-calibration",
-        help="本地 USB 的外参文件；configs/navigation.json 中六项固定外参齐全时不再读取",
+        help="本地 USB 的外参文件；六项固定外参齐全时不再读取",
     )
     hermes.add_argument(
         "--camera-height-m",
@@ -125,7 +130,7 @@ def _add_hermes_parser(adapters):
     hermes.add_argument(
         "--base-only",
         action="store_true",
-        help="D435i 未连接时只预检 Hermes 位姿、地图与 Action",
+        help="跳过相机，只预检 Hermes 状态、位姿、格网和激光接口",
     )
     hermes.add_argument(
         "--preflight-only",
@@ -159,24 +164,21 @@ def _add_navigation_arguments(
 
     parser.add_argument(
         "--target",
-        help="要搜索的具体物体或目的场景描述",
+        help="要搜索的物体或本地预设的场景名称",
     )
     parser.add_argument(
         "--search-mode",
         choices=tuple(mode.value for mode in SearchMode),
         help="搜索具体物体 object，或寻找目的场景 scene；默认 object",
     )
-    parser.add_argument("--object-class", help="YOLOE 使用的简短英文类别；默认复用 --target")
+    parser.add_argument("--object-class", help="物体搜索时 YOLOE 使用的简短英文类别，默认复用 --target")
     parser.add_argument(
         "--object-python",
         help="本地 YOLOE 模型的 Python；默认复用 robot-nav 环境",
     )
     parser.add_argument("--object-device", help="YOLOE 设备，默认 cuda")
-    parser.add_argument("--vlm-high-confidence", type=_probability, help="VLM 独立命中的置信度门槛")
-    parser.add_argument("--yolo-high-confidence", type=_probability, help="YOLOE 独立命中的置信度门槛")
-    parser.add_argument("--vlm-joint-confidence", type=_probability, help="联合命中时 VLM 的最低置信度")
-    parser.add_argument("--yolo-joint-confidence", type=_probability, help="联合命中时 YOLOE 的最低置信度")
-    parser.add_argument("--detection-box-iou", type=_probability, help="联合命中时同帧两框的最小交并比")
+    parser.add_argument("--yolo-confidence", type=_probability, help="YOLOE 物体检测最低置信度")
+    parser.add_argument("--scene-confidence", type=_probability, help="环视后确认场景所需的最低置信度")
     parser.add_argument(
         "--object-yolo-model",
         type=Path,
@@ -186,7 +188,7 @@ def _add_navigation_arguments(
     parser.add_argument(
         "--object-timeout-s",
         type=_positive_float,
-        help="一次本地模型请求的超时秒数",
+        help="一次 YOLOE 请求的超时秒数",
     )
     parser.add_argument(
         "--max-cycles",
@@ -206,16 +208,14 @@ def _add_navigation_arguments(
         metavar="PATH",
         help="Rerun 录制路径；默认在 data/run_logs/ 自动创建 RRD，不覆盖已有文件",
     )
-    parser.add_argument(
-        "--debug-random-score",
-        action="store_true",
-        help="不调用 VLM，为整批 Frontier 返回随机分数",
-    )
+    parser.add_argument("--rerun", dest="no_rerun", action="store_false", default=argparse.SUPPRESS,
+                        help="覆盖配置，开启可视化")
     parser.add_argument(
         "--debug-frontier",
         action="store_true",
-        help="在发送移动命令前打印本轮 Frontier 候选及评分计算",
+        help="在发送移动命令前打印本轮 Frontier 候选及排序依据",
     )
+    parser.add_argument("--no-debug-frontier", dest="debug_frontier", action="store_false", default=argparse.SUPPRESS)
 
 
 def _default_object_python() -> str:
@@ -280,26 +280,20 @@ def _add_camera_source_arguments(parser):
 
 
 def _add_vlm_arguments(parser):
-    """模型服务可由配置文件设置，也可在本次运行覆盖。"""
-    parser.add_argument("--vlm-endpoint")
+    """仅场景任务的环视确认使用视觉语言模型。"""
+    parser.add_argument("--vlm-endpoint", help="环视确认场景时调用的模型接口地址")
     parser.add_argument("--vlm-model")
     parser.add_argument("--vlm-api-format", choices=("chat_completions", "responses", "anthropic_messages"))
     parser.add_argument("--vlm-timeout-s", type=_positive_float)
     parser.add_argument("--vlm-max-output-tokens", type=_positive_int)
-    parser.add_argument("--rerun", dest="no_rerun", action="store_false", default=argparse.SUPPRESS,
-                        help="覆盖配置，开启可视化")
-    parser.add_argument("--no-debug-random-score", dest="debug_random_score", action="store_false", default=argparse.SUPPRESS)
-    parser.add_argument("--no-debug-frontier", dest="debug_frontier", action="store_false", default=argparse.SUPPRESS)
 
 
 def _validate_arguments(parser, args):
     """按入口检查参数组合，后续装配直接使用已解析的字段。"""
     if args.adapter == "habitat" and not args.scene:
         parser.error("必须设置 habitat.scene 或 --scene")
-    if not args.preflight_only and not args.target:
-        parser.error("必须设置 navigation.target 或 --target")
-    if args.search_mode == SearchMode.SCENE.value and args.debug_random_score:
-        parser.error("场景搜索需要 VLM，不能与 --debug-random-score 同时使用")
+    if not args.preflight_only and not (args.target or "").strip():
+        parser.error("必须通过 navigation.target 或 --target 设置非空目标")
 
 
 def _add_hermes_tuning(parser):

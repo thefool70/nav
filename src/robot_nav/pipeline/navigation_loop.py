@@ -6,7 +6,7 @@
 1. 读取一帧底盘数据。
 2. 向感知模块取回已完成的分析结果（新增覆盖与目标线索）。
 3. 推进搜索核心一次决策，得到显式请求的动作或外部能力请求。
-4. 按请求补充扫描画面或物体定位；需要 Frontier 评分时直接查询缓存。
+4. 按请求提交扫描画面、定位物体或环视确认场景。
 5. 记录决策与计时，再同步执行动作，把执行结果交回核心解释。
 6. 总循环记录执行后的结果，判断退出条件。
 
@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 from functools import partial
 from time import monotonic
@@ -30,11 +29,9 @@ from robot_nav.interfaces.chassis import (
     MotionStalledError,
     RecoverableMotionError,
 )
-from robot_nav.navigation.exploration import FrameFrontierCache, complete_frontier_selection
-from robot_nav.interfaces.geometry import action_command, shortest_turn_to_heading
+from robot_nav.interfaces.geometry import action_command
 from robot_nav.interfaces.types import (
     ActionConstraint,
-    ActionPurpose,
     ActionOutcome,
     ActionExecutionResult,
     NavigationAction,
@@ -43,20 +40,24 @@ from robot_nav.interfaces.types import (
     NavigationStatus,
     SearchPhase,
     SearchState,
-    TargetObservation,
     TargetSearchGoal,
 )
+from robot_nav.navigation.exploration import FrameFrontierCache
 from robot_nav.navigation.navigator import (
     apply_execution_result,
     navigate,
     receive_perception,
     target_handling_active,
 )
-from robot_nav.navigation.scan import capture_context, record_scanned_direction, horizontal_camera_view
-from robot_nav.navigation.target_search import (scene_turn, finish_scene_confirmation, discard_object_clue,
-                          TURN_TOLERANCE_RAD)
+from robot_nav.navigation.scan import prepare_scan_capture, record_scanned_direction
+from robot_nav.navigation.target_search import (
+    finish_scene_confirmation,
+    plan_scene_turns,
+    scene_turn,
+    scene_turn_failure,
+)
+from robot_nav.perception.session import MAX_SNAPSHOTS, SemanticPerception
 from robot_nav.recording.timing import TimingSpans, measure_stage
-from robot_nav.perception.session import SemanticPerception
 from robot_nav.recording.run_log import (
     NavigationRunLogger,
     record_decision,
@@ -65,10 +66,7 @@ from robot_nav.recording.run_log import (
     report_cycle_decision,
 )
 
-NavigationCycleCallback = Callable[
-    [NavigationFrame, Optional[TargetObservation], NavigationResult],
-    None,
-]
+NavigationCycleCallback = Callable[[NavigationFrame, NavigationResult], None]
 
 
 def run_navigation(
@@ -95,7 +93,7 @@ def run_navigation(
             record_decision, on_cycle=on_cycle, debug_frontier=debug_frontier,
             run_logger=run_logger, cycle_index=cycle_index,
         )
-        result = run_navigation_cycle(
+        result, submitted_scan = run_navigation_cycle(
             chassis,
             goal,
             state,
@@ -109,8 +107,11 @@ def run_navigation(
         print_cycle(cycle_index, result)
 
         if result.status is NavigationStatus.OK and state.phase is SearchPhase.WAITING_FOR_SEMANTICS:
-            # 原地等后台结果不消耗决策额度，否则慢模型会提前耗尽 max_cycles。
-            perception.wait_for_result()
+            # 纯等待不计数。新提交扫描后立即等结果仍是一次决策，不能因反复失败无限重采。
+            if submitted_scan:
+                decision_cycles += 1
+            if decision_cycles < max_cycles:
+                perception.wait_for_result()
             continue
         decision_cycles += 1
 
@@ -120,11 +121,10 @@ def run_navigation(
             return 3
         if result.status in {
             NavigationStatus.NEEDS_SCAN_CAPTURE,
-            NavigationStatus.NEEDS_FRONTIER_SCORES,
             NavigationStatus.NEEDS_OBJECT_LOCALIZATION,
             NavigationStatus.NEEDS_SCENE_CONFIRMATION,
         }:
-            # 扫描后的缓存评分已在本周期处理；其他未满足的感知请求交给下一帧。
+            # 同帧再次决策产生的新感知请求交给下一帧。
             continue
         if state.phase is SearchPhase.FAILED or result.status is not NavigationStatus.OK:
             return 1
@@ -136,12 +136,12 @@ def run_navigation(
 def run_navigation_cycle(
     chassis: ChassisInterface,
     goal: TargetSearchGoal,
-    state: Optional[SearchState] = None,
-    perception: Optional[SemanticPerception] = None,
+    state: Optional[SearchState],
+    perception: SemanticPerception,
     on_cycle: Optional[NavigationCycleCallback] = None,
     on_timing: Optional[Callable[[dict], None]] = None,
-) -> NavigationResult:
-    """执行一个完整导航周期，并在需要时调用感知与底盘接口。
+) -> tuple[NavigationResult, bool]:
+    """返回执行反馈和本周期是否提交了新扫描，供总循环区分采集与纯等待。
 
     跨周期状态由 ``SearchState`` 显式传入和返回；后台任务与快照由感知模块管理。
     ``on_timing`` 在执行动作前接收本周期阶段计时，不包含运动时长。
@@ -161,67 +161,52 @@ def run_navigation_cycle(
     # 核心只提出感知请求；运行层取得结果后，仍由核心决定下一步。
     if decision.status in (NavigationStatus.NEEDS_OBJECT_LOCALIZATION,
                             NavigationStatus.NEEDS_SCENE_CONFIRMATION):
-        chassis.stop()  # 历史定位可能等待模型，不让上一动作在此期间继续运行。
+        chassis.stop()  # 历史定位和环视前，先确认上一次动作已经停止。
+    submitted_scan = decision.status is NavigationStatus.NEEDS_SCAN_CAPTURE
     with measure_stage(timings, "cycle.supply_perception"):
         decision = _supply_perception(frame, goal, decision, perception,
             timings=timings, frontier_cache=frontier_cache,
         )
-    if decision.status is NavigationStatus.NEEDS_SCENE_CONFIRMATION and perception is not None:
+    if decision.status is NavigationStatus.NEEDS_SCENE_CONFIRMATION:
         chassis.stop()
         _sync_perception_pause(decision.state, perception)
         frame, decision = _confirm_scene_at_target(chassis, frame, goal, decision, perception,
                                                   on_cycle=on_cycle)
-    if perception is not None:
-        _sync_perception_pause(decision.state, perception)
-        decision = _merge_perception_diagnostics(decision, perception)
+    _sync_perception_pause(decision.state, perception)
+    decision = _merge_perception_diagnostics(decision, perception)
 
     report_cycle_decision(frame, decision, started, timings,
                           on_cycle=on_cycle, on_timing=on_timing)
     # 先记录将要执行的决策，再同步运动；可恢复失败在返回前交给核心解释。
-    return _execute_action(chassis, decision, frame)
+    return _execute_action(chassis, decision, frame), submitted_scan
 
 
 def _confirm_scene_at_target(chassis, frame, goal, decision, perception, *, on_cycle):
-    """物体停靠后的顺序尾处理：一圈采图、一次确认，再交回物体搜索。"""
-    from robot_nav.perception.session import MAX_SNAPSHOTS
-
+    """每个方向先拍一张再转向，结束时回到原朝向，只提交一次环视合图。"""
     state = decision.state
     clue = state.active_target_clue
-    _, fov = horizontal_camera_view(frame)
-    # 相邻画面有重叠，单次转向不超过 90°；最后返回初始朝向完成整圈。
-    count = max(4, math.ceil(2 * math.pi / (0.8 * fov)))
-    if count > MAX_SNAPSHOTS:
-        raise RuntimeError("相机视场过小，完整环视会超过现有快照上限")
-    initial_heading = frame.pose.yaw_rad
+    headings = plan_scene_turns(frame, max_views=MAX_SNAPSHOTS)
     map_id = frame.obstacle_map.frame_id
     views = []
-    for index in range(count + 1):
-        if index:
-            heading = initial_heading + index * (2 * math.pi / count)
-            turn = shortest_turn_to_heading(frame.pose.yaw_rad, heading)
-            decision = scene_turn(state, turn, index, count)
-            if on_cycle is not None:
-                on_cycle(frame, None, decision)
-            decision = _execute_action(chassis, decision, frame)
-            if decision.state.phase is not SearchPhase.CONFIRMING_SCENE:
-                return frame, decision
-            frame = chassis.read_frame()
-            if frame.obstacle_map.frame_id != map_id:
-                return frame, discard_object_clue(state, "环视期间地图坐标系改变，放弃当前线索。")
-            error = abs(shortest_turn_to_heading(frame.pose.yaw_rad, heading))
-            if error > TURN_TOLERANCE_RAD:
-                return frame, discard_object_clue(state, "环视转向未到达预期朝向，放弃当前线索。",
-                                                  heading_error_rad=error)
-        if index == count:
-            break
-        view = perception.capture_scene_view(frame, index + 1)
-        views.append(view)
+    for index, heading in enumerate(headings, 1):
+        views.append(perception.capture_scene_view(frame, index))
         perception.check_scene_snapshot_budget(views)
+
+        turn = scene_turn(state, frame.pose, heading, index, len(headings))
+        if on_cycle is not None:
+            on_cycle(frame, turn)
+        executed = _execute_action(chassis, turn, frame)
+        if executed.state.phase is not SearchPhase.CONFIRMING_SCENE:
+            return frame, executed
+        frame = chassis.read_frame()
+        failure = scene_turn_failure(state, frame, map_id, heading)
+        if failure is not None:
+            return frame, failure
 
     chassis.stop()
     analysis = perception.confirm_scene(views, goal, clue)
     if analysis.found is None:
-        raise RuntimeError(analysis.detection_error or "环视场景确认失败，未获得有效判断")
+        raise RuntimeError(analysis.error or "环视场景确认失败，未获得有效判断")
     confirmed = perception.scene_confirmed(analysis)
     if analysis.found is False:
         perception.reject_scene_objects(views, frame)
@@ -233,17 +218,15 @@ def _confirm_scene_at_target(chassis, frame, goal, decision, perception, *, on_c
 
 def _prepare_state(
     frame: NavigationFrame,
-    perception: Optional[SemanticPerception],
+    perception: SemanticPerception,
     state: SearchState,
 ) -> SearchState:
     """取回后台结果并同步感知计数；返回给核心作为本周期输入的显式状态。"""
-    if perception is None:
-        return state
     observed_views = perception.begin_cycle(frame)
-    clue = perception.take_target_clue(busy=target_handling_active(state))
-    pending, failed, pending_views = perception.pending_counts()
+    clue = perception.take_target_clue(frame.obstacle_map.frame_id, busy=target_handling_active(state))
+    pending, pending_views = perception.pending_counts()
     working_state = receive_perception(state, observed_views,
-        pending=pending, failed=failed, pending_views=pending_views, clue=clue)
+        pending=pending, pending_views=pending_views, clue=clue)
     _sync_perception_pause(working_state, perception)
     return working_state
 
@@ -252,43 +235,27 @@ def _supply_perception(
     frame: NavigationFrame,
     goal: TargetSearchGoal,
     decision: NavigationResult,
-    perception: Optional[SemanticPerception],
+    perception: SemanticPerception,
     *,
     timings: Optional[TimingSpans] = None,
     frontier_cache: Optional[FrameFrontierCache] = None,
 ) -> NavigationResult:
-    """补充一次采集或定位；扫描结束后可在同一帧内查询评分缓存并完成选点。"""
-    if perception is None or decision.status in (
-        NavigationStatus.INVALID_INPUT,
-        NavigationStatus.MISSING_DATA,
-        NavigationStatus.NO_SOLUTION,
-    ):
-        return decision
-
+    """按本周期请求补充一次定位或采集，拿到结果后在同一帧内继续决策。"""
     if decision.status is NavigationStatus.NEEDS_OBJECT_LOCALIZATION:
         clue = decision.state.active_target_clue
         if clue is None:
             return decision
         with measure_stage(timings, "observer.localize_object"):
-            localization = perception.localize_object(frame, goal, clue)
+            localization = perception.localize_object(frame, clue)
         return navigate(frame, goal, decision.state, object_localization=localization,
             timings=timings, frontier_cache=frontier_cache,
         )
 
     if decision.status is NavigationStatus.NEEDS_SCAN_CAPTURE:
         _sync_perception_pause(decision.state, perception)
-        decision = _capture_scan_direction(frame, decision, perception,
+        return _capture_scan_direction(frame, decision, perception,
             timings=timings, frontier_cache=frontier_cache,
         )
-
-    # 扫描最后一帧可能接着请求评分；只读已有缓存，无需为此重新采图或等待模型。
-    if decision.status is NavigationStatus.NEEDS_FRONTIER_SCORES:
-        request = decision.frontier_score_request
-        if request is None:
-            return decision
-        with measure_stage(timings, "observer.score_frontiers"):
-            scores = perception.score_frontiers(frame.obstacle_map.frame_id, request)
-        return complete_frontier_selection(frame, decision.state, request, scores, timings=timings)
 
     return decision
 
@@ -329,7 +296,6 @@ def _sync_perception_pause(state, perception):
     """按目标处理状态及排队线索暂停或恢复模型队列。"""
     perception.pause_for_target_handling(
         target_handling_active(state) or perception.has_target_clues(),
-        reason="target_handling",
     )
 
 
@@ -341,16 +307,16 @@ def _capture_scan_direction(
     timings: Optional[TimingSpans] = None,
     frontier_cache: Optional[FrameFrontierCache] = None,
 ) -> NavigationResult:
-    """采集当前扫描方向并推进核心登记结果；这是扫描的常规推进路径。"""
-
+    """导航冻结当前帧的扫描覆盖，感知接纳后才推进扫描。"""
     state = decision.state
     with measure_stage(timings, "observer.capture_scan"):
-        captured_view = perception.capture_scan_view(frame, context=capture_context(frame, state),
-            timings=timings, frontier_cache=frontier_cache,
+        coverage = prepare_scan_capture(
+            frame, state, timings=timings, frontier_cache=frontier_cache,
         )
-    pending, failed, pending_views = perception.pending_counts()
-    state = receive_perception(state, pending=pending, failed=failed, pending_views=pending_views)
-    return record_scanned_direction(frame, state, captured_view,
+        perception.submit_scan(frame, coverage=coverage)
+    pending, pending_views = perception.pending_counts()
+    state = receive_perception(state, pending=pending, pending_views=pending_views)
+    return record_scanned_direction(frame, state, coverage,
         timings=timings, frontier_cache=frontier_cache,
     )
 
@@ -372,11 +338,8 @@ def _send(chassis: ChassisInterface, action: NavigationAction, frame: Navigation
     if action.constraint is ActionConstraint.REQUIRE_KNOWN_PATH:
         if not isinstance(chassis, KnownSpaceChassisInterface):
             raise RuntimeError("Adapter 不支持动作要求的未知路径检查，不能降级执行")
-        path_map = (frame.navigation_map
-                    if action.purpose is ActionPurpose.APPROACH and frame.navigation_map is not None
-                    else frame.obstacle_map)
-        # 用决策时的位姿解释相对命令，不能被发送前新读到的位姿改变目标。
-        chassis.send_relative_pose_in_known_space(command, path_map, reference_pose=frame.pose)
+        # 所有受约束动作都用决策时的地图检查路径，用同帧位姿固定世界目标。
+        chassis.send_relative_pose_in_known_space(command, frame.obstacle_map, reference_pose=frame.pose)
     else:
         # 没有已知区约束的动作（如扫描转向）走普通同步执行接口。
         chassis.send_relative_pose(command)

@@ -1,0 +1,12 @@
+{
+  "habitat": {
+    "_comments": {
+      "scene": "仿真场景 .glb 文件；相对路径以本配置文件所在目录为准。",
+      "seed": "仿真随机起点种子。",
+      "gpu_device_id": "Habitat 渲染设备编号；Mesa/llvmpipe 使用 -1，与本地视觉模型设备无关。"
+    },
+    "scene": "../data/habitat/versioned_data/habitat_test_scenes/apartment_1.glb",
+    "seed": 1,
+    "gpu_device_id": -1
+  }
+}

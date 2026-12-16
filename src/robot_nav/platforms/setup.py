@@ -10,6 +10,7 @@ from robot_nav.platforms.realsense import D435iCamera, D435iConfig
 from robot_nav.interfaces.chassis import MotionStalledError, RecoverableMotionError
 from robot_nav.platforms.habitat import HabitatChassisAdapter, HabitatConfig
 from robot_nav.platforms.hermes import HermesAdapter, HermesConfig, HermesRobotHealth, load_camera_extrinsics
+from robot_nav.platforms.hermes.remote.protocol import validate_camera_subscription
 from robot_nav.interfaces.types import CameraExtrinsics, RelativePoseCommand
 
 
@@ -19,6 +20,12 @@ def validate_environment(args) -> None:
         return
     if args.base_only and not args.preflight_only:
         raise ValueError("--base-only 只用于 --preflight-only，不可启动导航")
+    if args.camera_source == "remote":
+        if args.camera_serial:
+            raise ValueError("远程相机序列号请在相机服务启动时指定")
+        # 正式导航先清图再开启相机，连接参数必须在创建设备前检查。
+        if not args.base_only:
+            validate_camera_subscription(args.camera_endpoint, args.camera_topic, args.camera_timeout_s)
     if args.preflight_only:
         return
     if args.camera_height_m is None and not Path(args.camera_calibration).is_file():
@@ -68,7 +75,7 @@ def create_chassis(args, *, on_motion_frame=None,
         minimum_localization_quality=args.min_localization_quality,
     )
     return HermesAdapter(
-        config, on_motion_frame=on_motion_frame,
+        config,
         # 较低频率的导航帧供可视化；YOLOE 另从相机每个 RGB-D 包接收输入。
         on_continuous_frame=on_motion_frame,
         camera_factory=camera_factory(args),
@@ -100,8 +107,6 @@ def camera_factory(args):
     """返回供 Adapter 调用的本地或远程 RGB-D 相机构造函数。"""
     if args.camera_source == "local":
         return D435iCamera
-    if args.camera_serial:
-        raise ValueError("远程相机序列号请在相机服务启动时指定")
     from robot_nav.platforms.hermes.remote.camera_client import RemoteD435iCamera
 
     def remote_camera(_config, *, on_capture=None):
@@ -157,7 +162,7 @@ def _hermes_extrinsics_from_args(args: argparse.Namespace) -> CameraExtrinsics:
     if args.camera_source == "remote" and not complete:
         raise RuntimeError(
             "远程相机需要固定外参：先运行 "
-            "python deployment/hermes/fetch_camera_extrinsics.py --config configs/navigation.json"
+            "python deployment/hermes/fetch_camera_extrinsics.py"
         )
     calibration_path = Path(args.camera_calibration)
     calibrated = (

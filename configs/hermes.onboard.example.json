@@ -1,0 +1,16 @@
+{
+  "hermes": {
+    "action_arrival_position_m": 0.5
+  },
+  "camera": {
+    "camera_source": "remote",
+    "camera_endpoint": "ipc:///tmp/rgbd_pose.ipc"
+  },
+  "perception": {
+    "object_python": "/home/hri/nav/.venv/bin/python"
+  },
+  "logging": {
+    "no_rerun": true,
+    "rerun_viewer": "native"
+  }
+}
