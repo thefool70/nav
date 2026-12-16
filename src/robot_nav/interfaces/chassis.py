@@ -33,7 +33,7 @@ class MotionStalledError(RuntimeError):
 
 
 class MotionBlockedError(RecoverableMotionError):
-    """路径将穿过已有人工墙，或停滞时确认车头前方有新增障碍。上报前确认动作终止。"""
+    """路径将穿过已有人工墙，或停稳后确认车头前方持续受阻。上报前确认动作终止。"""
 
 
 class ChassisInterface(Protocol):

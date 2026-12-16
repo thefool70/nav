@@ -15,7 +15,7 @@
       "action_arrival_hold_s": "满足到达条件后需保持的时长（秒）；实际确认还受轮询间隔影响。",
       "motion_frame_interval_s": "运动中采集导航帧的间隔（秒），不是相机发布帧率。",
       "blocked_pose_radius_m": "滑动时间窗口两端的净位移门槛（米）；达到该距离就不判阻塞。",
-      "blocked_pose_duration_s": "判断平移停滞的净位移窗口（秒）。新增障碍独立检查最近 3 秒的激光命中。",
+      "blocked_pose_duration_s": "判断平移停滞的净位移窗口（秒）。停滞即取消，停稳后另用新激光帧复核障碍。",
       "position_tolerance_m": "判断是否需要下发平移动作的距离容差（米）。",
       "yaw_tolerance_deg": "转向到位及是否需要修正朝向的角度容差（度）。"
     },

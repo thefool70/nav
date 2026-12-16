@@ -1,4 +1,4 @@
-"""单次 MoveTo 的净位移窗口、车头前方的新增激光障碍和建墙方向。"""
+"""单次 MoveTo 的净位移窗口、停车后车头前方的激光命中和建墙方向。"""
 
 from __future__ import annotations
 
@@ -7,25 +7,40 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
-from robot_nav.interfaces.geometry import WorldPoint, world_point_to_robot, world_to_nearest_grid_cell
+from robot_nav.interfaces.geometry import WorldPoint, world_point_to_robot
 from robot_nav.interfaces.types import ObstacleMap, Pose2D
 from robot_nav.platforms.hermes.laser_map import LaserSnapshot
 
 
 LOOKAHEAD_M = 0.5
+OBSTACLE_RADIUS_M = 0.10
+
+
+def front_obstacle_cells(pose: Pose2D, laser: LaserSnapshot) -> set[WorldPoint]:
+    """按停稳位姿筛选本帧车头前方的命中，历史占用不能证明障碍仍在。"""
+    hits = set()
+    for xy in laser.hit_centers:
+        forward_m, left_m = world_point_to_robot(xy, pose)
+        if 0 < forward_m <= LOOKAHEAD_M and abs(left_m) <= laser.obstacle_map.clearance_m:
+            hits.add(xy)
+    return hits
+
+
+def persistent_obstacle_centers(centers: set[WorldPoint], hits: set[WorldPoint]) -> set[WorldPoint]:
+    """只保留本帧附近仍有命中的首帧格心。固定圆心，避免跟随移动物体累积时间。"""
+    # 允许分辨率从单精度转换带来的边界误差。
+    return {
+        center for center in centers
+        if any(math.dist(center, hit) <= OBSTACLE_RADIUS_M + 1e-8 for hit in hits)
+    }
 
 
 @dataclass
 class TranslationMonitor:
-    """仅由本次平移动作的轮询线程使用，动作结束即丢弃。
-
-    选点地图约束未知路径长度。下发快照记录此刻已经可见的障碍，两者时刻可以不同。
-    """
+    """选点地图约束未知路径长度。位姿窗口和首条规划只属于本次平移。"""
 
     target_world_xy: WorldPoint
     known_space_map: Optional[ObstacleMap]
-    initial_map: ObstacleMap
-    dispatched_s: float
     original_path: Tuple[WorldPoint, ...] = ()
     # 未知路径超限时保留触发超限的路线入口，确认终止后才写墙。
     unknown_entry: Optional[Pose2D] = None
@@ -36,40 +51,19 @@ class TranslationMonitor:
         if not self.original_path and any(point != path[0] for point in path[1:]):
             self.original_path = path
 
-    def displacement(self, pose: Pose2D, now_s: float, window_s: float) -> Tuple[float, float]:
-        """取窗口起点或此前最近的位姿，与当前位姿比较。转向不计入净平移。"""
+    def displacement(
+        self, pose: Pose2D, now_s: float, window_s: float, *, working: bool,
+    ) -> Tuple[float, float]:
+        """比较连续执行窗口首尾的位姿。暂停清空窗口，恢复后重新计时。"""
+        if not working:
+            self._poses.clear()
+            return 0.0, 0.0
         xy = (pose.x_m, pose.y_m)
         self._poses.append((now_s, xy))
         while len(self._poses) > 1 and self._poses[1][0] <= now_s - window_s:
             self._poses.popleft()
         start_s, start_xy = self._poses[0]
         return now_s - start_s, math.dist(start_xy, xy)
-
-    def new_obstacle_cells(
-        self, pose: Pose2D, laser: LaserSnapshot, *, since_s: float,
-    ) -> set[WorldPoint]:
-        """筛出车头前由自由变为占用的格心。复核时把时间下限设为本帧接收时刻。"""
-        baseline = self.initial_map
-        current = laser.obstacle_map
-        if (baseline.frame_id != current.frame_id or baseline.resolution_m != current.resolution_m
-                or baseline.origin.yaw_rad != current.origin.yaw_rad):
-            return set()
-
-        # 所有命中都转到当前车体系。车头转动时，检测区域随之转动。
-        cutoff = max(self.dispatched_s, since_s)
-        grid = baseline.occupancy
-        hits = set()
-        for xy, hit_s in laser.recent_hits:
-            if hit_s < cutoff:
-                continue
-            forward_m, left_m = world_point_to_robot(xy, pose)
-            if not (0 < forward_m <= LOOKAHEAD_M and abs(left_m) <= baseline.clearance_m):
-                continue
-            row, col = world_to_nearest_grid_cell(xy, baseline)
-            if not (0 <= row < len(grid) and 0 <= col < len(grid[0]) and grid[row][col] == 0.0):
-                continue
-            hits.add(xy)
-        return hits
 
     def wall_at_obstacle(self, xy: WorldPoint, stopped_pose: Pose2D) -> Optional[Pose2D]:
         """以命中格心为建墙参考点，取离它最近的原路径段方向作墙法向。"""

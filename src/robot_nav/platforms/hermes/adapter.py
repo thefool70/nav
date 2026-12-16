@@ -20,7 +20,9 @@ from robot_nav.interfaces.types import (
 )
 from robot_nav.platforms.hermes.config import HermesConfig, is_finite_number, validate_hermes_config
 from robot_nav.platforms.hermes.laser_map import HermesLaserMap, LaserSnapshot
-from robot_nav.platforms.hermes.motion_executor import HermesMotionExecutor, MotionPlanCallback
+from robot_nav.platforms.hermes.motion_executor import (
+    HermesMotionExecutor, MotionPlanCallback, UnconfirmedObstacleStall,
+)
 from robot_nav.platforms.hermes.remote.protocol import RgbdPoseCapture
 from robot_nav.platforms.hermes.rest_client import (
     HermesRestClient,
@@ -30,7 +32,7 @@ from robot_nav.platforms.hermes.rest_client import (
 from robot_nav.platforms.hermes.virtual_walls import VirtualWalls
 from robot_nav.platforms.realsense import D435iCapture
 from robot_nav.platforms.rgbd import depth_rows, rgb_rows
-from robot_nav.recording.timing import measure_stage
+from robot_nav.recording.timing import TimingSpans, measure_stage
 
 
 MotionFrameCallback = Callable[[NavigationFrame], None]
@@ -259,14 +261,14 @@ class HermesAdapter:
         return replace(frame, acquisition_timings=tuple(timings))
 
     def _read_laser_snapshot(self, after_s: Optional[float] = None) -> LaserSnapshot:
-        """正常取最新快照。停稳复核时等待指定单调时刻后收到的激光，避免复用触发帧。"""
+        """复核时只接受指定时刻之后发起的激光请求，排除停车前已在途的帧。"""
         max_age_s = self.config.request_timeout_s + self.config.motion_frame_interval_s
         with self._map_condition:
             ready = self._map_condition.wait_for(
                 lambda: (
                     self._continuous_frame_error is not None or self._continuous_frame_stop.is_set()
                     or (self._latest_laser is not None
-                        and (after_s is None or self._latest_laser.received_s > after_s))
+                        and (after_s is None or self._latest_laser.requested_s > after_s))
                 ),
                 timeout=max_age_s if after_s is not None else None,
             )
@@ -292,8 +294,9 @@ class HermesAdapter:
                 slopes = self._camera_slopes
             try:
                 geometry = self._client.get_explore_map()
+                requested_s = time.monotonic()
                 scan = self._client.get_laser_scan()
-                laser = laser_map.update(geometry, scan, slopes, received_s=time.monotonic())
+                laser = laser_map.update(geometry, scan, slopes, requested_s=requested_s, received_s=time.monotonic())
                 with self._map_condition:
                     self._latest_laser = laser
                     self._map_condition.notify_all()
@@ -346,10 +349,7 @@ class HermesAdapter:
         """把机器人局部相对位姿转换为 Hermes 的全局规划与原地转向。"""
         _validate_command(command)
         dispatch_timings = []
-        with measure_stage(dispatch_timings, "motion.ready_check"):
-            self._require_motion_ready()
-        with measure_stage(dispatch_timings, "motion.start_pose"):
-            start_pose = self._client.get_pose()
+        start_pose = self._read_motion_start(dispatch_timings)
         # 相对命令基于决策帧，不能再用运动后的朝向旋转一次，否则世界目标会漂移。
         reference_pose = reference_pose if reference_pose is not None else start_pose
         target_xy = robot_point_to_world((command.forward_m, command.left_m), reference_pose)
@@ -371,7 +371,21 @@ class HermesAdapter:
 
         sent_action = False
         if translation > self.config.position_tolerance_m:
-            self._motion.move_to(target_xy, known_space_map, dispatch_timings)
+            try:
+                self._motion.move_to(target_xy, known_space_map, dispatch_timings)
+            except UnconfirmedObstacleStall:
+                # 上一 Action 已确认终止。仅捕获首次停滞，重发仍沿用原世界目标和选点地图。
+                retry_timings = []
+                stopped_pose = self._read_motion_start(retry_timings)
+                remaining_m = math.dist(target_xy, (stopped_pose.x_m, stopped_pose.y_m))
+                if remaining_m > self.config.position_tolerance_m:
+                    self._report_action_progress(
+                        "平移停滞，原 Action 已终止，重发一次原目标 "
+                        f"({target_xy[0]:.3f}, {target_xy[1]:.3f})，剩余 {remaining_m:.3f} m。"
+                    )
+                    self._motion.move_to(target_xy, known_space_map, retry_timings)
+                else:
+                    self._report_action_progress("原 Action 已终止，当前位置已在目标容差内，跳过重发。")
             sent_action = True
             dispatch_timings = []
 
@@ -384,6 +398,13 @@ class HermesAdapter:
                 sent_action = True
         if not sent_action:
             self.stop()  # 零位移命令没有新 Action 可替换旧任务。
+
+    def _read_motion_start(self, timings: TimingSpans) -> Pose2D:
+        """首次下发与重发都要重新确认底盘可动，并以最新位姿判断剩余距离。"""
+        with measure_stage(timings, "motion.ready_check"):
+            self._require_motion_ready()
+        with measure_stage(timings, "motion.start_pose"):
+            return self._client.get_pose()
 
     def _require_motion_ready(self) -> None:
         """建图时接受 quality=0；纯定位时才应用质量阈值。"""

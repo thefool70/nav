@@ -116,30 +116,31 @@ cd /home/hri/data_publisher
 ### 世界目标偏移或路径被拒绝
 
 - `pipeline/navigation_loop.py::_send` 按 `ActionConstraint.REQUIRE_KNOWN_PATH` 传递决策地图和 `reference_pose=frame.pose`。`HermesAdapter._send_relative_pose` 用参考位姿还原世界目标与 yaw，最新位姿用于判断剩余位移。对照 `cycle_decision.result.command.target_world_xy`、`hermes_action.message` 中的 `target` 和 `final_pose`。启动前移、扫描转向走普通接口。
-- `motion_executor.py::_monitor_action` 在非终态轮询中先查采集错误，再读取位姿。平移时依次检查剩余路径、稳定到位和停滞。进度输出节流不影响检查。空路径继续轮询，读取异常走取消流程。路径在 Action 创建后才可用，取消前可能已经移动。
+- `motion_executor.py::_monitor_action` 在非终态轮询中先查采集错误，再读取位姿。平移时依次检查剩余路径、稳定到位和停滞。进度输出节流不影响检查。空路径仍检查到位和停滞，单次空路径不触发重发。读取异常走取消流程。路径在 Action 创建后才可用，取消前可能已经移动。
 - `_check_known_space_path` 将当前位置接在底盘返回路径前，先查人工墙净空，再对受约束动作调用 `interfaces/geometry.py::measure_unknown_path_length`。只按选点快照，`None` 和地图外都算未知。每次轮询重新累加所有未知段，超过 `max_unknown_path_m + 1e-9` 才拒绝，默认上限 1.5 m。
 - `grid_intervals` 按格边交点切分路径。沿边时任一侧未知就计一次，仅触格角无长度。忽略不超过 1e-10 格的浮点伪区间，避免误选首个未知入口。墙穿越检查用同一切分规则和初始格网索引，包含负行列号。路径碰到已有墙时取消并报告 `MotionBlockedError`，不新增墙。
 
 ## 人工墙的状态与日志
 
-- `motion_executor.py::move_to` 为每次平移创建一个 `motion_blockage.py::TranslationMonitor`。选点快照供未知路径检查，下发前的原始激光快照供新增障碍对照。记录首次有长度的路径，后续绕行不改写它。
-- `_monitor_action` 用 REST 位姿和本机单调时间算滑窗首尾净平移。保留窗口起点或此前最近的样本。默认满 3 s 且小于 0.25 m 才查激光，转角不影响净平移。已进入到位保持时优先交接。
-- `laser_map.py::HermesLaserMap` 在同一份占用历史上记录命中接收时刻，按格清除扫空和超过 3 s 的记录。快照用世界格心对齐扩图前后的同一位置。只取相机水平视场内写入、下发后最近 3 s 内命中且下发时为自由的格子。原先未知、图外和已占用的格子都排除。
-- `TranslationMonitor.new_obstacle_cells` 用 `world_point_to_robot` 把命中格心转到底盘坐标系。只取 `0 < forward_m <= 0.5` 且 `abs(left_m) <= clearance_m`（0.36 m）的新增命中。移动中用最近 3 s 的证据触发取消，无须规划路径。查 `hermes_action.message` 的 `window`、`translation` 和 `robot_front=clear_of_new_hits`。
+- `motion_executor.py::move_to` 下发前检查激光快照可用性。每次平移创建独立的 `motion_blockage.py::TranslationMonitor`，保留选点快照、位姿窗口和第一条有长度的路径。绕行不改写首条路径。
+- `_monitor_action` 对执行中的平移（`status=1`）用 REST 位姿和本机单调时间算滑窗首尾净平移，转角不计入，暂停清空窗口。默认满 3 s 且小于 0.25 m 时抛出 `_ActionStalledError`，直接取消，不先查激光。已进入到位保持时优先交接。
+- `cancel_active_action` 等待原 ID 进入终态（`status=4`）。平移停滞还需 `_wait_for_stopped_pose` 确认相隔一次轮询的位移和转角均低于动作进展阈值（默认 0.2 s、0.02 m、1°）。等待受 `request_timeout_s` 限制。
 
 | 条件 | 取消与反馈 |
 | --- | --- |
-| 仅净位移不足 | 继续监控本次 Action，仍受动作终态和 `action_timeout_s` 约束 |
-| 停滞且车头前方有新增障碍 | `_NewObstacleError` 触发取消。确认终态后，连续命中同一格至少 2 s 且可确定墙朝向时建墙，反馈 `PATH_BLOCKED`。证据不足或无有效规划时抛出 `MotionStalledError`，不建墙 |
+| 停稳后首帧无命中、候选全部消失或帧不连续 | `UnconfirmedObstacleStall`。首次允许重发一次，再次触发按 `MotionStalledError` 恢复，不建墙 |
+| 同一固定范围持续命中至少 2 s | 有有效路径则定向建墙，反馈 `MotionBlockedError`（`PATH_BLOCKED`）。无有效路径则按 `MotionStalledError` 恢复，两者都不重发 |
 | 未知路径超限 | 直接取消，确认终态后按超限规划的 `first_unknown_entry` 建墙，保留 `MotionPathUnknownError` |
-| 取消或终态确认失败 | 中止运行，不写墙 |
+| 取消、终态确认、停稳确认或采集失败 | 中止运行，不写墙、不重发 |
 
-`motion_executor.py::_confirm_obstacle` 仅用于停滞后的新增障碍复核。
+`adapter.py::_send_relative_pose` 仅在第一次 `move_to` 捕获 `UnconfirmedObstacleStall`。重查健康、定位和当前位姿，已在 `position_tolerance_m` 内就跳过平移，仍复核最终朝向。重发保留原世界目标和选点地图，重建位移窗口和首条规划路径。按同一周期的 `hermes_action.message` 对照 `window`、`translation`、`已取消并确认终态`、`停车复核`、`重发一次原目标` 和两个 Action ID。
 
-1. 取得停稳位姿后，`_read_laser_snapshot(after_s)` 只接收更晚的快照。以首帧 `received_s` 起算，按本机单调接收时间计时。单次等待上限为 `request_timeout_s + motion_frame_interval_s`，超时或采集故障仍中止运行。
-2. 以当帧 `received_s` 作为命中时间下限，逐帧对新增障碍的世界格心取交集。历史命中不能续时。交集为空时立即按停滞恢复。
-3. `LaserSnapshot.sequence` 由本次建图线程递增，标识本地发布顺序。跳帧或相邻接收间隔超过 `MAX_CONFIRMATION_GAP_S`（1 s）均中断复核，不建墙。调大 `motion_frame_interval_s` 时须考虑 REST 和建图耗时。
-4. 首末命中跨度达到 `OBSTACLE_CONFIRMATION_S`（2 s）时，在交集中选离停稳位置最近的格心。复核退出后丢弃交集。未知路径超限不走此流程。
+`motion_executor.py::_confirm_obstacle` 只处理平移停滞。未知路径超限和已有人工墙拦截不进入此流程。
+
+1. `_read_laser_snapshot(after_s)` 要求 `requested_s > after_s`，排除停稳前的在途请求。以第一帧 `received_s` 起算，使用本机单调接收时间。单次等待上限为 `request_timeout_s + motion_frame_interval_s`。
+2. `laser_map.py::LaserSnapshot.hit_centers` 只包含本帧在相机水平视场内写入的命中格心。历史占用和下发时的格子状态不参与判断。`front_obstacle_cells` 用停稳位姿筛出 `0 < forward_m <= 0.5` 且 `abs(left_m) <= clearance_m`（0.36 m）的命中。
+3. `persistent_obstacle_centers` 逐帧淘汰半径 `OBSTACLE_RADIUS_M`（0.10 m）内没有命中的首帧圆心。圆心固定在世界坐标，不能移动、补入或恢复。为空立即结束。日志区分首帧为空、障碍消失、移出范围和帧不连续。
+4. `LaserSnapshot.sequence` 是本地发布序号。跳帧或相邻接收间隔超过 `MAX_CONFIRMATION_GAP_S`（1 s）时中断复核。首末命中跨度达到 `OBSTACLE_CONFIRMATION_S`（2 s）时选离停稳位置最近的剩余圆心。复核结束即丢弃候选。
 
 `TranslationMonitor.wall_at_obstacle` 用停稳后选中的命中格心作参考点，只从最近的原路径段取墙法向，法向指向障碍一侧。未知超限时使用入口位置和该段行进方向。
 `_commit_wall` 记录停止位置、建墙参考点、墙法向和新增格数。`adapter.py::_add_wall` 在组帧锁内叠加已有墙并写入。
