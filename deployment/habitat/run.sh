@@ -17,19 +17,17 @@ RENDERER="${HABITAT_RENDERER:-auto}"
 
 # Habitat 的 conda Python 带 RPATH。GPU 模式必须预加载完整的系统
 # Mesa/GLVND/DRM 链，避免 conda 内较旧的 libdrm 覆盖 Arch Mesa 的依赖。
-GPU_PRELOAD="/usr/lib/libdrm.so.2:/usr/lib/libdrm_amdgpu.so.1:/usr/lib/libdrm_intel.so.1:/usr/lib/libLLVM.so:/usr/lib/libEGL.so.1:/usr/lib/libOpenGL.so.0:/usr/lib/libGLdispatch.so.0"
+GPU_LIBS=(
+  /usr/lib/libdrm.so.2 /usr/lib/libdrm_amdgpu.so.1 /usr/lib/libdrm_intel.so.1
+  /usr/lib/libLLVM.so /usr/lib/libEGL.so.1 /usr/lib/libOpenGL.so.0 /usr/lib/libGLdispatch.so.0
+)
+GPU_PRELOAD="$(IFS=:; echo "${GPU_LIBS[*]}")"
 GPU_DEPS=(
   "/dev/dxg"
   "/usr/bin/eglinfo"
-  "/usr/lib/libdrm.so.2"
-  "/usr/lib/libdrm_amdgpu.so.1"
-  "/usr/lib/libdrm_intel.so.1"
-  "/usr/lib/libEGL.so.1"
-  "/usr/lib/libOpenGL.so.0"
-  "/usr/lib/libGLdispatch.so.0"
+  "${GPU_LIBS[@]}"
   "/usr/lib/libEGL_mesa.so.0"
   "/usr/lib/dri/d3d12_dri.so"
-  "/usr/lib/libLLVM.so"
   "/usr/lib/wsl/lib/libd3d12.so"
   "/usr/lib/wsl/lib/libdxcore.so"
   "$WSL_EGL_VENDOR"
@@ -42,29 +40,22 @@ gpu_ready() {
   done
 }
 
-gpu_egl_ready() {
-  if ! env -u LIBGL_ALWAYS_SOFTWARE \
-    EGL_PLATFORM=surfaceless \
-    __EGL_VENDOR_LIBRARY_FILENAMES="$WSL_EGL_VENDOR" \
-    GALLIUM_DRIVER=d3d12 \
-    LIBGL_DRIVERS_PATH=/usr/lib/dri \
-    MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA \
-    LD_PRELOAD="$GPU_PRELOAD${LD_PRELOAD:+:$LD_PRELOAD}" \
-    /usr/bin/eglinfo -B -p surfaceless >/dev/null 2>&1; then
-    return 1
-  fi
+configure_gpu() {
+  unset LIBGL_ALWAYS_SOFTWARE
+  export EGL_PLATFORM=surfaceless
+  export __EGL_VENDOR_LIBRARY_FILENAMES="$WSL_EGL_VENDOR"
+  export GALLIUM_DRIVER=d3d12
+  export LIBGL_DRIVERS_PATH=/usr/lib/dri
+  export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
+  export LD_PRELOAD="$GPU_PRELOAD${LD_PRELOAD:+:$LD_PRELOAD}"
+}
 
-  # eglinfo uses an explicit platform API. Habitat-Sim 0.3.3 instead calls
-  # eglGetDisplay(EGL_DEFAULT_DISPLAY), so validate that exact call from the
-  # conda Python process as well.
-  env -u LIBGL_ALWAYS_SOFTWARE \
-    EGL_PLATFORM=surfaceless \
-    __EGL_VENDOR_LIBRARY_FILENAMES="$WSL_EGL_VENDOR" \
-    GALLIUM_DRIVER=d3d12 \
-    LIBGL_DRIVERS_PATH=/usr/lib/dri \
-    MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA \
-    LD_PRELOAD="$GPU_PRELOAD${LD_PRELOAD:+:$LD_PRELOAD}" \
-    "$CONDA_PREFIX/bin/python" -c '
+# 在子 shell 检查，回退 CPU 时不保留 GPU 环境变量。
+gpu_egl_ready() (
+  configure_gpu
+  /usr/bin/eglinfo -B -p surfaceless >/dev/null 2>&1 || return 1
+  # eglinfo 显式指定平台，Habitat-Sim 0.3.3 则使用默认显示，还需检查后者。
+  "$CONDA_PREFIX/bin/python" -c '
 import ctypes
 
 egl = ctypes.CDLL("libEGL.so.1")
@@ -76,7 +67,7 @@ display = egl.eglGetDisplay(None)
 raise SystemExit(0 if display and egl.eglInitialize(display, None, None) else 1)
 ' \
     >/dev/null 2>&1
-}
+)
 
 case "$RENDERER" in
   gpu)
@@ -115,24 +106,8 @@ if [[ $# -eq 0 ]]; then
   exit 1
 fi
 
-export EGL_PLATFORM=surfaceless
-
 if [[ "$RENDERER" == "gpu" ]]; then
-  LLVM_LIB="/usr/lib/libLLVM.so"
-  if [[ ! -f "$LLVM_LIB" ]]; then
-    echo "错误：缺少 $LLVM_LIB，请安装系统 Mesa：sudo pacman -S --needed mesa libglvnd mesa-utils" >&2
-    exit 1
-  fi
-  if [[ ! -f "$WSL_EGL_VENDOR" ]]; then
-    echo "错误：缺少 $WSL_EGL_VENDOR" >&2
-    exit 1
-  fi
-  export __EGL_VENDOR_LIBRARY_FILENAMES="$WSL_EGL_VENDOR"
-  export GALLIUM_DRIVER=d3d12
-  export LIBGL_DRIVERS_PATH=/usr/lib/dri
-  export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
-  unset LIBGL_ALWAYS_SOFTWARE
-  export LD_PRELOAD="$GPU_PRELOAD${LD_PRELOAD:+:$LD_PRELOAD}"
+  configure_gpu
   echo "Habitat 渲染后端：WSL Mesa D3D12（GPU）。" >&2
 else
   LLVM_LIB="$CONDA_PREFIX/lib/libLLVM.so.22.1"
@@ -144,6 +119,7 @@ else
     echo "错误：缺少 $CONDA_EGL_VENDOR" >&2
     exit 1
   fi
+  export EGL_PLATFORM=surfaceless
   export __EGL_VENDOR_LIBRARY_FILENAMES="$CONDA_EGL_VENDOR"
   export GALLIUM_DRIVER=llvmpipe
   export LIBGL_DRIVERS_PATH="$CONDA_PREFIX/lib/dri"

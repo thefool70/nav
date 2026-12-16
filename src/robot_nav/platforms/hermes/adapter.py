@@ -30,7 +30,7 @@ from robot_nav.platforms.hermes.rest_client import (
 )
 from robot_nav.platforms.hermes.virtual_walls import VirtualWalls
 from robot_nav.platforms.realsense import D435iCapture
-from robot_nav.platforms.realsense.d435i_camera import D435iCamera
+from robot_nav.platforms.rgbd import depth_rows, rgb_rows
 from robot_nav.recording.timing import measure_stage
 
 
@@ -49,7 +49,7 @@ class RgbdCamera(Protocol):
 
 
 class HermesAdapter:
-    """由 Hermes 提供地图/位姿/规划控制，由外接 D435i 提供 RGB-D。"""
+    """从 Hermes 读取位姿和激光，累积占用图并与 D435i 组帧，运动交由底盘执行。"""
 
     def __init__(
         self,
@@ -58,7 +58,7 @@ class HermesAdapter:
         on_action_progress: Optional[ActionProgressCallback] = None,
         on_motion_plan: Optional[MotionPlanCallback] = None,
         *,
-        camera_factory: Callable[..., RgbdCamera] = D435iCamera,
+        camera_factory: Callable[..., RgbdCamera],
         on_chassis_status: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
         on_rgbd_frame=None,
         reset_maps: bool = False,
@@ -112,22 +112,9 @@ class HermesAdapter:
             self.close()
             raise
 
-    @property
-    def has_camera(self) -> bool:
-        """当前 Adapter 是否启用了外接 D435i。"""
-        return self._camera is not None
-
-    def get_robot_info(self) -> Mapping[str, Any]:
-        """读取底盘型号与固件信息，供预检输出。"""
-        return self._client.get_robot_info()
-
-    def get_slam_state(self) -> HermesSlamState:
-        """读取建图/定位模式及其质量。"""
-        return self._client.get_slam_state()
-
-    def get_robot_health(self) -> HermesRobotHealth:
-        """读取底盘健康摘要。"""
-        return self._client.get_robot_health()
+    def read_preflight_status(self) -> Tuple[Mapping[str, Any], HermesSlamState, HermesRobotHealth]:
+        """按预检顺序读取设备信息、定位状态和健康状态。"""
+        return self._client.get_robot_info(), self._client.get_slam_state(), self._client.get_robot_health()
 
     def read_frame(self) -> NavigationFrame:
         """合并激光地图快照和相机帧，远程 RGB-D 使用同包的同步位姿。"""
@@ -398,18 +385,14 @@ class HermesAdapter:
         """建图时接受 quality=0；纯定位时才应用质量阈值。"""
         health = self._client.get_robot_health()
         if health.has_fatal or health.has_error:
-            level = "fatal" if health.has_fatal else "error"
-            raise RuntimeError(f"Hermes 健康状态为 {level}，拒绝运动")
+            raise RuntimeError(f"Hermes 健康状态为 {health.level}，拒绝运动")
 
         state = self._client.get_slam_state()
         if state.mapping_enabled:
             return
         if not state.localization_enabled:
             raise RuntimeError("Hermes 未启用建图或定位，拒绝运动")
-        if (
-            state.localization_quality
-            < self.config.minimum_localization_quality
-        ):
+        if state.localization_quality < self.config.minimum_localization_quality:
             raise RuntimeError(
                 "Hermes 定位质量不足，拒绝运动："
                 f"{state.localization_quality} < "
@@ -440,15 +423,15 @@ def _build_navigation_frame(
     obstacle_map: ObstacleMap,
     capture: Optional[D435iCapture],
     camera_extrinsics: CameraExtrinsics,
-    *, timings=None,
+    *, timings,
 ) -> NavigationFrame:
     """在同一地图坐标系内把相机和底盘数据冻结为只读导航帧。"""
     depth = rgb = None
     if capture is not None:
         with measure_stage(timings, "frame.convert_depth"):
-            depth = _convert_depth(capture.depth_m)
+            depth = depth_rows(capture.depth_m)
         with measure_stage(timings, "frame.convert_rgb"):
-            rgb = _convert_rgb(capture.rgb)
+            rgb = rgb_rows(capture.rgb)
     return NavigationFrame(
         timestamp_s=timestamp_s,
         pose=pose,
@@ -460,26 +443,9 @@ def _build_navigation_frame(
     )
 
 
-def _convert_rgb(image: Any):
-    """相机边界已统一为 H×W×3 uint8 数组；转成核心使用的只读行序列。"""
-    return tuple(tuple(map(tuple, row)) for row in image.tolist())
-
-
-def _convert_depth(image: Any):
-    """相机输出米制浮点数组；传感器无效深度在此转成 None。"""
-    import numpy as np
-
-    values = image.astype(object)
-    values[~(np.isfinite(image) & (image > 0.0))] = None
-    return tuple(map(tuple, values.tolist()))
-
-
 def _validate_command(command: RelativePoseCommand) -> None:
     if not isinstance(command, RelativePoseCommand) or not all(
         is_finite_number(value)
         for value in (command.forward_m, command.left_m, command.yaw_rad)
     ):
         raise ValueError("command 必须为有限 RelativePoseCommand")
-
-
-__all__ = ["HermesAdapter"]

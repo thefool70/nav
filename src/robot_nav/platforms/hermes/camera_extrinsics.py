@@ -8,18 +8,13 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Any, Mapping, Union
+from typing import Any, Mapping
 
 from robot_nav.interfaces.types import CameraExtrinsics
 
 
-PathLike = Union[str, Path]
-DEFAULT_CAMERA_EXTRINSICS_PATH = Path("data/hermes_d435i/extrinsics.json")
-
-
-def load_camera_extrinsics(path: PathLike) -> CameraExtrinsics:
+def load_camera_extrinsics(source: Path) -> CameraExtrinsics:
     """读取六自由度外参，并拒绝缺失、非有限或非正高度。"""
-    source = Path(path)
     try:
         payload = json.loads(source.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -42,7 +37,8 @@ def load_camera_extrinsics(path: PathLike) -> CameraExtrinsics:
         ),
         roll_rad=math.radians(_finite_field(values, "roll_deg")),
     )
-    _validate_extrinsics(extrinsics)
+    if extrinsics.height_m <= 0.0:
+        raise ValueError("相机高度必须为正数")
     return extrinsics
 
 
@@ -57,26 +53,3 @@ def _finite_field(payload: Mapping[str, Any], name: str) -> float:
     if not math.isfinite(converted):
         raise ValueError(f"相机外参 {name} 必须为有限数")
     return converted
-
-
-def _validate_extrinsics(extrinsics: CameraExtrinsics) -> None:
-    if not isinstance(extrinsics, CameraExtrinsics):
-        raise ValueError("extrinsics 必须为 CameraExtrinsics")
-    values = (
-        extrinsics.height_m,
-        extrinsics.forward_m,
-        extrinsics.left_m,
-        extrinsics.yaw_rad,
-        extrinsics.pitch_down_rad,
-        extrinsics.roll_rad,
-    )
-    if not all(math.isfinite(float(value)) for value in values):
-        raise ValueError("相机外参必须全部为有限数")
-    if float(extrinsics.height_m) <= 0.0:
-        raise ValueError("相机高度必须为正数")
-
-
-__all__ = [
-    "DEFAULT_CAMERA_EXTRINSICS_PATH",
-    "load_camera_extrinsics",
-]

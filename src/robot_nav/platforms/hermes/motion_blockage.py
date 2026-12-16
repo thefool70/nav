@@ -9,7 +9,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-from robot_nav.interfaces.geometry import wrap_angle
+from robot_nav.interfaces.geometry import WorldPoint, camera_world_position, robot_point_to_world, wrap_angle
 from robot_nav.interfaces.types import NavigationFrame, Pose2D
 
 
@@ -32,11 +32,10 @@ RETRY_BLOCKAGE_DURATION_S = 3.0
 
 @dataclass(frozen=True)
 class FrontObstruction:
-    """持续近距离障碍的位置；墙与机器人到障碍的方向垂直。"""
+    """待写入的横向墙，近深度仅用于细化位置。"""
 
-    center_world_xy: Tuple[float, float]
+    center_world_xy: WorldPoint
     heading_world_rad: float
-    depth_m: Optional[float]
     duration_s: float
     sample_count: int
     confirmed_after_retry: bool
@@ -58,8 +57,7 @@ class FrontObstructionProgress:
 class _NearObservation:
     timestamp_s: float
     depth_m: float
-    obstacle_world_xy: Tuple[float, float]
-    robot_pose: Pose2D
+    obstacle_world_xy: WorldPoint
 
 
 class FrontObstructionDetector:
@@ -76,7 +74,8 @@ class FrontObstructionDetector:
         self._duration_s = float(duration_s)
         self._movement_radius_m = float(movement_radius_m)
         self._lock = threading.Lock()
-        self._active = False
+        # 有目标时才采样，平移结束立即清空目标和检测窗口。
+        self._target_world_xy: Optional[WorldPoint] = None
         # 阻塞结果与窗口在同一把锁下更新，动作切换时一起失效。
         self._obstruction: Optional[FrontObstruction] = None
         self._last_progress_second = -1
@@ -85,32 +84,29 @@ class FrontObstructionDetector:
         # observe 更新；只保留窗口内位姿及窗口边界之前最近的一帧，动作结束清空。
         self._poses: deque[Tuple[float, Pose2D]] = deque()
         self._samples: list[_NearObservation] = []
-        self._target_world_xy: Optional[Tuple[float, float]] = None
 
-    def start_translation(self, target_world_xy: Optional[Tuple[float, float]], *, retrying: bool = False) -> None:
+    def start_translation(self, target_world_xy: WorldPoint, *, retrying: bool) -> None:
         """新平移动作从首帧积累检测窗口；首次与重试均无额外起步宽限。"""
         with self._lock:
-            self._active = True
+            self._target_world_xy = target_world_xy
             self._obstruction = None
             self._last_progress_second = -1
             self._retrying = retrying
             self._poses.clear()
             self._samples.clear()
-            self._target_world_xy = target_world_xy
 
     def stop_translation(self) -> None:
         with self._lock:
-            self._active = False
+            self._target_world_xy = None
             self._obstruction = None
             self._retrying = False
             self._poses.clear()
             self._samples.clear()
-            self._target_world_xy = None
 
     def observe(self, frame: NavigationFrame) -> Optional[FrontObstructionProgress]:
         """按窗口净位移判停滞，结果留在当前动作窗口，只返回可在锁外记录的进度。"""
         with self._lock:
-            if not self._active or self._obstruction is not None:
+            if self._target_world_xy is None or self._obstruction is not None:
                 return None
             timestamp_s = float(frame.timestamp_s)
             if self._poses and timestamp_s <= self._poses[-1][0]:
@@ -123,7 +119,7 @@ class FrontObstructionDetector:
                 self._poses.popleft()
             self._samples = [item for item in self._samples if item.timestamp_s >= cutoff_s]
             near = _front_observation(frame, self._maximum_depth_m)
-            self._record_near_observation(timestamp_s, frame.pose, near)
+            self._record_near_observation(timestamp_s, near)
             comparison = self._window_comparison()
             moved = comparison.displacement_m >= self._movement_radius_m
             if self._retrying and moved:
@@ -132,12 +128,12 @@ class FrontObstructionDetector:
                 self._poses.clear()
                 self._poses.append((timestamp_s, frame.pose))
                 self._samples.clear()
-                self._record_near_observation(timestamp_s, frame.pose, near)
+                self._record_near_observation(timestamp_s, near)
                 comparison = self._window_comparison()
             elif comparison.duration_s >= window_s and not moved:
                 self._obstruction = _obstruction_from_window(
-                    self._samples, comparison.duration_s, comparison.sample_count,
-                    frame.pose, self._target_world_xy, self._retrying,
+                    self._samples, comparison.duration_s, frame.pose,
+                    self._target_world_xy, confirmed_after_retry=self._retrying,
                 )
                 return None
 
@@ -156,10 +152,12 @@ class FrontObstructionDetector:
     def wall_for_unknown_path(self, stopped_pose: Pose2D) -> FrontObstruction:
         """路径超限已取消确认后，复用当前深度样本和原目标生成墙；不要求停滞。"""
         with self._lock:
+            if self._target_world_xy is None:
+                raise RuntimeError("缺少当前平移目标，无法为未知路径建墙")
             duration_s = self._poses[-1][0] - self._poses[0][0] if self._poses else 0.0
             return _obstruction_from_window(
-                self._samples, duration_s, len(self._samples),
-                stopped_pose, self._target_world_xy, False,
+                self._samples, duration_s, stopped_pose,
+                self._target_world_xy, confirmed_after_retry=False,
             )
 
     def _window_comparison(self) -> FrontObstructionProgress:
@@ -175,7 +173,7 @@ class FrontObstructionDetector:
             sample_count=len(self._samples),
         )
 
-    def _record_near_observation(self, timestamp_s, pose, near) -> None:
+    def _record_near_observation(self, timestamp_s: float, near: Optional[Tuple[float, WorldPoint]]) -> None:
         """只保留窗口内同一片近障碍的有效样本；深度不决定是否触发。"""
         if near is None:
             return
@@ -185,22 +183,19 @@ class FrontObstructionDetector:
             if math.hypot(obstacle_world_xy[0] - first_xy[0],
                           obstacle_world_xy[1] - first_xy[1]) > MAX_OBSTACLE_SPREAD_M:
                 return
-        self._samples.append(_NearObservation(timestamp_s, depth_m, obstacle_world_xy, pose))
+        self._samples.append(_NearObservation(timestamp_s, depth_m, obstacle_world_xy))
 
 
 def _front_observation(
     frame: NavigationFrame,
     maximum_depth_m: float,
-) -> Optional[Tuple[float, Tuple[float, float]]]:
+) -> Optional[Tuple[float, WorldPoint]]:
     """返回宽前向区域内近障碍的深度和世界坐标；稀疏噪点不算挡路。"""
     depth = frame.depth
     intrinsics = frame.camera_intrinsics
-    if depth is None or not depth or intrinsics is None or intrinsics.fx <= 0.0:
+    if not depth or not depth[0] or intrinsics is None or intrinsics.fx <= 0.0:
         return None
-    height = len(depth)
-    width = len(depth[0]) if height else 0
-    if width < 1:
-        return None
+    height, width = len(depth), len(depth[0])
     first_row, last_row = int(height * ROI_TOP), max(1, int(height * ROI_BOTTOM))
     first_col, last_col = int(width * ROI_LEFT), max(1, int(width * ROI_RIGHT))
     row_step = max(1, (last_row - first_row) // 40)
@@ -209,11 +204,8 @@ def _front_observation(
     for sample_row, row in enumerate(range(first_row, last_row, row_step)):
         for sample_col, col in enumerate(range(first_col, last_col, col_step)):
             value = depth[row][col]
-            if value is None or not math.isfinite(value) or value <= 0.0:
-                continue
-            value = float(value)
-            if MIN_DEPTH_M <= value <= maximum_depth_m:
-                near_by_grid[(sample_row, sample_col)] = (value, col)
+            if value is not None and MIN_DEPTH_M <= value <= maximum_depth_m:
+                near_by_grid[(sample_row, sample_col)] = (float(value), col)
     near_cluster = _largest_near_cluster(near_by_grid)
     if len(near_cluster) < MIN_NEAR_CLUSTER_SAMPLE_COUNT:
         return None
@@ -258,43 +250,26 @@ def _depth_point_in_world(
     frame: NavigationFrame,
     depth_m: float,
     column: float,
-) -> Tuple[float, float]:
+) -> WorldPoint:
     """把深度点按当前摆头角度投到世界平面，供跨帧确认是同一片障碍。"""
     intrinsics = frame.camera_intrinsics
     assert intrinsics is not None
     extrinsics = frame.camera_extrinsics_in_robot
-    robot_cosine = math.cos(frame.pose.yaw_rad)
-    robot_sine = math.sin(frame.pose.yaw_rad)
-    camera_x = (
-        frame.pose.x_m
-        + extrinsics.forward_m * robot_cosine
-        - extrinsics.left_m * robot_sine
-    )
-    camera_y = (
-        frame.pose.y_m
-        + extrinsics.forward_m * robot_sine
-        + extrinsics.left_m * robot_cosine
-    )
+    camera_pose = Pose2D(*camera_world_position(frame), frame.pose.yaw_rad + extrinsics.yaw_rad)
     camera_forward = depth_m * math.cos(extrinsics.pitch_down_rad)
     camera_left = (float(intrinsics.cx) - column) * depth_m / float(intrinsics.fx)
-    camera_heading = frame.pose.yaw_rad + extrinsics.yaw_rad
-    heading_cosine = math.cos(camera_heading)
-    heading_sine = math.sin(camera_heading)
-    return (
-        camera_x + camera_forward * heading_cosine - camera_left * heading_sine,
-        camera_y + camera_forward * heading_sine + camera_left * heading_cosine,
-    )
+    return robot_point_to_world((camera_forward, camera_left), camera_pose)
 
 
 def _obstruction_from_window(
     samples: list[_NearObservation],
     duration_s: float,
-    sample_count: int,
     robot_pose: Pose2D,
-    target_world_xy: Optional[Tuple[float, float]],
+    target_world_xy: WorldPoint,
+    *,
     confirmed_after_retry: bool,
 ) -> FrontObstruction:
-    depth_m = None
+    """有近深度就朝向障碍中位点，否则朝向目标，目标重合时沿车头方向。"""
     if samples:
         obstacle_x = statistics.median(item.obstacle_world_xy[0] for item in samples)
         obstacle_y = statistics.median(item.obstacle_world_xy[1] for item in samples)
@@ -310,12 +285,8 @@ def _obstruction_from_window(
             MIN_WALL_DISTANCE_FROM_ROBOT_M,
             obstacle_distance - WALL_BEFORE_OBSTACLE_M,
         )
-        depth_m = statistics.median(item.depth_m for item in samples)
     else:
-        target_x, target_y = target_world_xy or (
-            robot_pose.x_m + math.cos(robot_pose.yaw_rad),
-            robot_pose.y_m + math.sin(robot_pose.yaw_rad),
-        )
+        target_x, target_y = target_world_xy
         if math.hypot(target_x - robot_pose.x_m, target_y - robot_pose.y_m) > 1e-6:
             heading = math.atan2(
                 target_y - robot_pose.y_m,
@@ -330,15 +301,7 @@ def _obstruction_from_window(
             robot_pose.y_m + wall_distance * math.sin(heading),
         ),
         heading_world_rad=heading,
-        depth_m=depth_m,
         duration_s=duration_s,
-        sample_count=sample_count,
+        sample_count=len(samples),
         confirmed_after_retry=confirmed_after_retry,
     )
-
-
-__all__ = [
-    "FrontObstruction",
-    "FrontObstructionDetector",
-    "FrontObstructionProgress",
-]

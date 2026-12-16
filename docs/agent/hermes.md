@@ -41,7 +41,7 @@
 ## 预检能证明什么
 
 `pipeline/launch.py::run_entries` 先调用 `platforms/setup.py::validate_environment`，再按 `args.preflight_only` 进入 `run_preflight`。
-`create_chassis` 传入 `reset_maps=False`，`_print_hermes_preflight` 读取设备信息、SLAM、健康和一帧数据。
+`create_chassis` 传入 `reset_maps=False`，`_print_hermes_preflight` 通过 `HermesAdapter.read_preflight_status()` 读取设备、SLAM 和健康信息，再调用 `read_frame()`。
 构造运动执行器时还会查询底盘支持的动作名称。预检不请求模型，不运行启动前移，不清图，不创建运动动作。
 
 在随车端 `/home/hri/nav` 分开定位，前一步不需要相机。

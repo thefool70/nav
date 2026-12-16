@@ -18,6 +18,7 @@ from urllib.request import (
 )
 
 from robot_nav.interfaces.types import Pose2D
+from robot_nav.platforms.hermes.config import is_finite_number
 
 
 class HermesActionError(RuntimeError):
@@ -68,6 +69,14 @@ class HermesRobotHealth:
     has_error: bool
     has_fatal: bool
 
+    @property
+    def level(self) -> str:
+        if self.has_fatal:
+            return "fatal"
+        if self.has_error:
+            return "error"
+        return "warning" if self.has_warning else "ok"
+
 
 class HermesRestClient:
     """通过 Robot Agent HTTP API 读取 SLAM 数据并管理运动 Action。"""
@@ -92,16 +101,8 @@ class HermesRestClient:
 
     def get_pose(self) -> Pose2D:
         """读取地图坐标系下的二维位姿，单位为米和弧度。"""
-        payload = _require_mapping(
-            self._request_json(
-                "GET", "/api/core/slam/v1/localization/pose"
-            ),
-            "机器人位姿",
-        )
-        values = tuple(
-            _finite_number(payload, name) for name in ("x", "y", "yaw")
-        )
-        return Pose2D(x_m=values[0], y_m=values[1], yaw_rad=values[2])
+        payload = self._request_json("GET", "/api/core/slam/v1/localization/pose")
+        return _parse_pose(payload, "机器人位姿")
 
     def get_localization_quality(self) -> int:
         """读取 0-100 的定位质量。"""
@@ -125,8 +126,7 @@ class HermesRestClient:
         """读取当前激光帧；无效点不代表自由空间，不参与射线清除。"""
         payload = _require_mapping(self._request_json(
             "GET", "/api/core/system/v1/laserscan"), "激光帧")
-        pose = _require_mapping(payload.get("pose"), "激光帧位姿")
-        robot_pose = Pose2D(*(_finite_number(pose, name) for name in ("x", "y", "yaw")))
+        robot_pose = _parse_pose(payload.get("pose"), "激光帧位姿")
         raw_points = payload.get("laser_points")
         if not isinstance(raw_points, list):
             raise RuntimeError("Hermes 激光帧缺少 laser_points 数组")
@@ -183,27 +183,6 @@ class HermesRestClient:
             has_fatal=_boolean_field(payload, "hasFatal"),
         )
 
-    def get_robot_events(self) -> list:
-        """读取平台事件原始批次，保留底盘启动毫秒时间戳及未知事件字段。"""
-        payload = self._request_json("GET", "/api/platform/v1/events")
-        if not isinstance(payload, list):
-            raise RuntimeError("Hermes 机器人事件不是数组")
-        for event in payload:
-            if not isinstance(event, dict) or not isinstance(event.get("type"), str):
-                raise RuntimeError("Hermes 事件缺少 type 字符串")
-            if event["type"] == "PATH_OCCUPIED":
-                stamp = event.get("timestamp")
-                if not isinstance(stamp, str) or not stamp.isdigit():
-                    raise RuntimeError("Hermes PATH_OCCUPIED 缺少毫秒时间戳字符串")
-        return payload
-
-    def get_system_timestamp_ms(self) -> int:
-        """底盘启动毫秒数，用于排除动作开始前及恢复移动前的历史事件。"""
-        payload = self._request_json("GET", "/api/platform/v1/timestamp")
-        if not isinstance(payload, str) or not payload.isdigit():
-            raise RuntimeError("Hermes 系统时间戳不是毫秒数字字符串")
-        return int(payload)
-
     def get_action_names(self) -> Tuple[str, ...]:
         """读取本机固件实际支持的运动 Action 名称。"""
         payload = self._request_json(
@@ -252,7 +231,7 @@ class HermesRestClient:
                     f"Hermes 剩余路径点 {index} 不是 [x, y]"
                 )
             x_m, y_m = raw_point
-            if not _is_finite_number(x_m) or not _is_finite_number(y_m):
+            if not is_finite_number(x_m) or not is_finite_number(y_m):
                 raise RuntimeError(
                     f"Hermes 剩余路径点 {index} 包含非有限坐标"
                 )
@@ -465,44 +444,22 @@ def _require_mapping(value: Any, description: str) -> Mapping[str, Any]:
 def _boolean_field(payload: Mapping[str, Any], name: str) -> bool:
     value = payload.get(name)
     if not isinstance(value, bool):
-        raise RuntimeError(f"Hermes 健康字段 {name} 不是布尔值")
+        raise RuntimeError(f"Hermes 字段 {name} 不是布尔值")
     return value
+
+
+def _parse_pose(payload: Any, description: str) -> Pose2D:
+    """定位接口和激光帧都使用地图系 x、y 和 yaw。"""
+    pose = _require_mapping(payload, description)
+    return Pose2D(*(_finite_number(pose, name) for name in ("x", "y", "yaw")))
 
 
 def _finite_number(payload: Mapping[str, Any], name: str) -> float:
     value = payload.get(name)
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-    ):
-        raise RuntimeError(f"Hermes 位姿字段 {name} 不是有限数")
+    if not is_finite_number(value):
+        raise RuntimeError(f"Hermes 字段 {name} 不是有限数")
     return float(value)
 
 
 def _is_positive_finite(value: Any) -> bool:
-    return (
-        not isinstance(value, bool)
-        and isinstance(value, (int, float))
-        and math.isfinite(value)
-        and value > 0.0
-    )
-
-
-def _is_finite_number(value: Any) -> bool:
-    return (
-        not isinstance(value, bool)
-        and isinstance(value, (int, float))
-        and math.isfinite(value)
-    )
-
-
-__all__ = [
-    "HermesActionError",
-    "HermesExploreMap",
-    "HermesRestClient",
-    "HermesRobotHealth",
-    "HermesSlamState",
-    "parse_explore_map",
-    "resolve_action_name",
-]
+    return is_finite_number(value) and value > 0.0

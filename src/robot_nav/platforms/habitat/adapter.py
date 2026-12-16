@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
-from robot_nav.interfaces.geometry import measure_unknown_path_length
+from robot_nav.interfaces.chassis import MotionPathUnknownError, RecoverableMotionError
+from robot_nav.interfaces.geometry import WorldPoint, measure_unknown_path_length, robot_point_to_world, wrap_angle
 from robot_nav.interfaces.types import (
     CameraExtrinsics,
     CameraIntrinsics,
@@ -23,17 +24,11 @@ from robot_nav.interfaces.types import (
     Pose2D,
     RelativePoseCommand,
 )
-from robot_nav.interfaces.chassis import MotionPathUnknownError, RecoverableMotionError
+from robot_nav.platforms.rgbd import depth_rows, rgb_rows
 
 
 MotionFrameCallback = Callable[[NavigationFrame], None]
-MotionPlanCallback = Callable[
-    [
-        Optional[Tuple[float, float]],
-        Tuple[Tuple[float, float], ...],
-    ],
-    None,
-]
+MotionPlanCallback = Callable[[Optional[WorldPoint], Tuple[WorldPoint, ...]], None]
 
 
 @dataclass(frozen=True)
@@ -227,10 +222,7 @@ class HabitatChassisAdapter:
         self._navigable = tuple(
             tuple(bool(value) for value in row) for row in reversed(raw_rows)
         )
-        self._observed = [
-            [False for _ in range(len(self._navigable[0]))]
-            for _ in range(len(self._navigable))
-        ]
+        self._observed = [[False] * len(row) for row in self._navigable]
 
         minimum, _ = self._pathfinder.get_bounds()
         last_sample_z = float(minimum[2]) + (
@@ -252,8 +244,8 @@ class HabitatChassisAdapter:
             timestamp_s=time.monotonic(),
             pose=pose,
             obstacle_map=self._build_obstacle_map(),
-            depth=_convert_depth(observations["depth_sensor"]),
-            rgb=_convert_rgb(observations["color_sensor"]),
+            depth=depth_rows(observations["depth_sensor"]),
+            rgb=rgb_rows(observations["color_sensor"]),
             camera_intrinsics=self._camera_intrinsics(),
             camera_extrinsics_in_robot=CameraExtrinsics(height_m=self.config.sensor_height_m),
         )
@@ -281,11 +273,7 @@ class HabitatChassisAdapter:
         forward_x = -2.0 * (qx * qz + qw * qy)
         forward_z = -(1.0 - 2.0 * (qx * qx + qy * qy))
         yaw = math.atan2(-forward_z, forward_x)
-        return Pose2D(
-            x_m=float(state.position[0]),
-            y_m=-float(state.position[2]),
-            yaw_rad=yaw,
-        )
+        return Pose2D(*_world_xy(state.position), yaw)
 
     def _update_observed_cells(self, pose: Pose2D) -> None:
         """用相机视锥和 navmesh 遮挡更新已知地图。"""
@@ -312,19 +300,11 @@ class HabitatChassisAdapter:
                 delta_x = world_x - pose.x_m
                 delta_y = world_y - pose.y_m
                 distance_squared = delta_x * delta_x + delta_y * delta_y
-                in_near_area = distance_squared <= near_squared
-                in_camera_view = (
+                if distance_squared <= near_squared or (
                     distance_squared <= range_squared
-                    and abs(_angle_difference(math.atan2(delta_y, delta_x), pose.yaw_rad))
-                    <= half_fov
-                    and self._has_line_of_sight(
-                        robot_row,
-                        robot_col,
-                        row_index,
-                        col_index,
-                    )
-                )
-                if in_near_area or in_camera_view:
+                    and abs(wrap_angle(math.atan2(delta_y, delta_x) - pose.yaw_rad)) <= half_fov
+                    and self._has_line_of_sight(robot_row, robot_col, row_index, col_index)
+                ):
                     observed_row[col_index] = True
 
     def _has_line_of_sight(
@@ -363,13 +343,8 @@ class HabitatChassisAdapter:
     def _build_obstacle_map(self) -> ObstacleMap:
         """把 navmesh 与已知掩码转换为核心占用栅格契约。"""
         occupancy = tuple(
-            tuple(
-                (0.0 if self._navigable[row][col] else 1.0)
-                if self._observed[row][col]
-                else None
-                for col in range(len(self._navigable[row]))
-            )
-            for row in range(len(self._navigable))
+            tuple((0.0 if free else 1.0) if seen else None for free, seen in zip(navigable, observed))
+            for navigable, observed in zip(self._navigable, self._observed)
         )
         return ObstacleMap(
             occupancy=occupancy,
@@ -395,17 +370,9 @@ class HabitatChassisAdapter:
         target_yaw_world = start_pose.yaw_rad + command.yaw_rad
         translation_m = math.hypot(command.forward_m, command.left_m)
         if translation_m > 1.0e-9:
-            target, path_world_xy = self._plan_relative_target(
-                state,
-                start_pose,
-                command,
-            )
-            target_world_xy = (float(target[0]), -float(target[2]))
-            self._report_motion_plan(target_world_xy, path_world_xy)
+            target = self._plan_relative_target(state, start_pose, command)
             try:
-                if known_space_map is not None:
-                    self._check_known_space_path(target, known_space_map)
-                self._follow_path(target, known_space_map=known_space_map)
+                self._follow_path(target, known_space_map)
             finally:
                 self._report_motion_plan(None, ())
         self._turn_to_world_yaw(target_yaw_world)
@@ -415,16 +382,11 @@ class HabitatChassisAdapter:
         state: Any,
         pose: Pose2D,
         command: RelativePoseCommand,
-    ) -> Tuple[Any, Tuple[Tuple[float, float], ...]]:
-        """把相对平移投影到 navmesh，返回实际目标和最短路径。"""
-        cosine = math.cos(pose.yaw_rad)
-        sine = math.sin(pose.yaw_rad)
-        world_dx = command.forward_m * cosine - command.left_m * sine
-        world_dy = command.forward_m * sine + command.left_m * cosine
-
+    ) -> Any:
+        """从决策位姿还原世界目标，投影到当前楼层的 navmesh。"""
+        x_m, y_m = robot_point_to_world((command.forward_m, command.left_m), pose)
         requested = state.position.copy()
-        requested[0] = pose.x_m + world_dx
-        requested[2] = -pose.y_m - world_dy
+        requested[0], requested[2] = x_m, -y_m
         snapped = self._pathfinder.snap_point(requested)
         if not all(_is_finite(snapped[index]) for index in range(3)):
             raise RecoverableMotionError(
@@ -441,9 +403,9 @@ class HabitatChassisAdapter:
                 "Habitat 相对位姿目标离可导航区域过远"
             )
 
-        return snapped, self._path_to_target(snapped)
+        return snapped
 
-    def _path_to_target(self, target: Any) -> Tuple[Tuple[float, float], ...]:
+    def _path_to_target(self, target: Any) -> Tuple[WorldPoint, ...]:
         """读取当前位姿到实际目标的 navmesh 剩余路径，并转换到地图坐标系。"""
         state = self._agent.get_state()
         shortest_path = self._habitat_sim.ShortestPath()
@@ -453,14 +415,15 @@ class HabitatChassisAdapter:
             raise RecoverableMotionError(
                 "Habitat 找不到相对位姿目标的可行路径"
             )
-        path_world_xy = tuple(
-            (float(point[0]), -float(point[2]))
-            for point in shortest_path.points
-        )
-        return path_world_xy
+        return tuple(_world_xy(point) for point in shortest_path.points)
 
-    def _follow_path(self, target: Any, *, known_space_map: Optional[ObstacleMap] = None) -> None:
+    def _follow_path(self, target: Any, known_space_map: Optional[ObstacleMap]) -> None:
         """用 Habitat GreedyGeodesicFollower 执行到目标的离散动作。"""
+        # 第一步前先查路径，即使跟随器不返回动作也不能略过初始约束。
+        if known_space_map is None:
+            self._report_motion_plan(_world_xy(target), self._path_to_target(target))
+        else:
+            self._check_known_space_path(target, known_space_map)
         follower = self._sim.make_greedy_follower(agent_id=0)
         try:
             actions = follower.find_path(target)
@@ -469,19 +432,19 @@ class HabitatChassisAdapter:
                 "Habitat 无法把 navmesh 路径转换为动作"
             ) from exc
 
-        for action in actions:
+        for step, action in enumerate(actions):
             if action is None:
                 break
-            # 检查地图冻结在决策时，不能用运动中新公开的区域放宽本次路径约束。
-            if known_space_map is not None:
+            # 首步已查。后续每步按新位姿重算剩余路径，约束仍以决策时的地图为准。
+            if step > 0 and known_space_map is not None:
                 self._check_known_space_path(target, known_space_map)
             self._step_action(action)
 
     def _check_known_space_path(self, target: Any, obstacle_map: ObstacleMap) -> None:
         """每个离散动作前检查剩余路径；超限时尚未下发下一步，直接返回失败。"""
-        pose = self._pose_from_agent_state(self._agent.get_state())
-        path = ((pose.x_m, pose.y_m),) + self._path_to_target(target)
-        self._report_motion_plan((float(target[0]), -float(target[2])), path)
+        current = _world_xy(self._agent.get_state().position)
+        path = (current,) + self._path_to_target(target)
+        self._report_motion_plan(_world_xy(target), path)
         measurement = measure_unknown_path_length(path, obstacle_map)
         limit_m = self.config.max_unknown_path_m
         if measurement.unknown_length_m > limit_m + 1e-9:
@@ -509,7 +472,7 @@ class HabitatChassisAdapter:
         max_steps = int(math.ceil(2.0 * math.pi / turn_step_rad)) + 1
         for _ in range(max_steps):
             pose = self._pose_from_agent_state(self._agent.get_state())
-            difference = _angle_difference(target_yaw_world, pose.yaw_rad)
+            difference = wrap_angle(target_yaw_world - pose.yaw_rad)
             if abs(difference) <= tolerance_rad:
                 return
             action = "turn_left" if difference > 0.0 else "turn_right"
@@ -530,8 +493,8 @@ class HabitatChassisAdapter:
 
     def _report_motion_plan(
         self,
-        target_world_xy: Optional[Tuple[float, float]],
-        path_world_xy: Tuple[Tuple[float, float], ...],
+        target_world_xy: Optional[WorldPoint],
+        path_world_xy: Tuple[WorldPoint, ...],
     ) -> None:
         """发布 navmesh 实际目标和路径；可视化故障由入口统一处理。"""
         if self._on_motion_plan is not None:
@@ -543,32 +506,9 @@ class HabitatChassisAdapter:
             raise RuntimeError("HabitatChassisAdapter 已关闭")
 
 
-def _convert_rgb(image: Any):
-    """把 Habitat H×W×(3/4) 图像转换为内部不可变 RGB 序列。"""
-    return tuple(
-        tuple(tuple(int(channel) for channel in pixel[:3]) for pixel in row)
-        for row in image.tolist()
-    )
-
-
-def _convert_depth(image: Any):
-    """把 Habitat 米制深度转换为内部不可变深度序列。"""
-    rows = []
-    for row in image.tolist():
-        converted_row = []
-        for raw_value in row:
-            value = raw_value[0] if isinstance(raw_value, (list, tuple)) else raw_value
-            converted = float(value)
-            converted_row.append(
-                converted if math.isfinite(converted) and converted > 0.0 else None
-            )
-        rows.append(tuple(converted_row))
-    return tuple(rows)
-
-
-def _angle_difference(target_rad: float, current_rad: float) -> float:
-    """返回范围 [-π, π) 的最短有符号角差。"""
-    return (target_rad - current_rad + math.pi) % (2.0 * math.pi) - math.pi
+def _world_xy(position: Any) -> WorldPoint:
+    """Habitat 的平面是 XZ，项目世界系的 +y 对应 Habitat 的 −Z。"""
+    return float(position[0]), -float(position[2])
 
 
 def _is_finite(value: Any) -> bool:
@@ -579,6 +519,3 @@ def _is_finite(value: Any) -> bool:
         return math.isfinite(float(value))
     except (TypeError, ValueError):
         return False
-
-
-__all__ = ["HabitatChassisAdapter", "HabitatConfig"]

@@ -6,12 +6,12 @@ import argparse
 import math
 from pathlib import Path
 
-from robot_nav.platforms.realsense import D435iCamera, D435iConfig
 from robot_nav.interfaces.chassis import MotionStalledError, RecoverableMotionError
-from robot_nav.platforms.habitat import HabitatChassisAdapter, HabitatConfig
-from robot_nav.platforms.hermes import HermesAdapter, HermesConfig, HermesRobotHealth, load_camera_extrinsics
-from robot_nav.platforms.hermes.remote.protocol import validate_camera_subscription
 from robot_nav.interfaces.types import CameraExtrinsics, RelativePoseCommand
+from robot_nav.platforms.habitat import HabitatChassisAdapter, HabitatConfig
+from robot_nav.platforms.hermes import HermesAdapter, HermesConfig, load_camera_extrinsics
+from robot_nav.platforms.hermes.remote.protocol import validate_camera_subscription
+from robot_nav.platforms.realsense import D435iCamera, D435iConfig
 
 
 def validate_environment(args) -> None:
@@ -37,15 +37,25 @@ def validate_environment(args) -> None:
         raise ValueError("真机导航必须显式提供 --enable-motion")
 
 
-def create_chassis(args, *, on_motion_frame=None,
-                   on_motion_plan=None, on_action_progress=print, on_chassis_status=None,
-                   on_rgbd_frame=None, on_sensor_frame=None):
+def create_chassis(
+    args,
+    *,
+    on_motion_frame=None,
+    on_motion_plan=None,
+    on_action_progress=print,
+    on_chassis_status=None,
+    on_rgbd_frame=None,
+    on_sensor_frame=None,
+):
     """将环境参数与公共回调接到具体 Adapter；采样时机由设备实现决定。"""
     if args.adapter == "habitat":
         return HabitatChassisAdapter(
-            HabitatConfig(scene_path=args.scene, seed=args.seed,
-                          gpu_device_id=args.gpu_device_id,
-                          max_unknown_path_m=args.max_unknown_path_m),
+            HabitatConfig(
+                scene_path=args.scene,
+                seed=args.seed,
+                gpu_device_id=args.gpu_device_id,
+                max_unknown_path_m=args.max_unknown_path_m,
+            ),
             on_motion_frame=on_motion_frame,
             on_motion_plan=on_motion_plan,
             on_sensor_frame=on_sensor_frame,
@@ -54,32 +64,33 @@ def create_chassis(args, *, on_motion_frame=None,
         raise ValueError(f"未知 Adapter：{args.adapter}")
     config = HermesConfig(
         base_url=args.base_url,
+        request_timeout_s=args.request_timeout_s,
         camera=None if args.base_only else D435iConfig(serial_number=args.camera_serial),
         camera_extrinsics_in_robot=_hermes_extrinsics_from_args(args),
-        request_timeout_s=args.request_timeout_s,
+        motion_frame_interval_s=args.motion_frame_interval_s,
+        minimum_localization_quality=args.min_localization_quality,
+        position_tolerance_m=args.position_tolerance_m,
+        yaw_tolerance_rad=math.radians(args.yaw_tolerance_deg),
+        action_timeout_s=args.action_timeout_s,
         action_poll_interval_s=args.action_poll_interval_s,
         action_progress_interval_s=args.action_progress_interval_s,
+        action_stall_timeout_s=args.action_stall_timeout_s,
         action_stall_translation_m=args.action_stall_translation_m,
         action_stall_rotation_rad=math.radians(args.action_stall_rotation_deg),
         action_arrival_position_m=args.action_arrival_position_m,
         action_arrival_hold_s=args.action_arrival_hold_s,
-        motion_frame_interval_s=args.motion_frame_interval_s,
+        max_unknown_path_m=args.max_unknown_path_m,
         front_blockage_distance_m=args.front_blockage_distance_m,
         blocked_pose_radius_m=args.blocked_pose_radius_m,
         blocked_pose_duration_s=args.blocked_pose_duration_s,
-        position_tolerance_m=args.position_tolerance_m,
-        yaw_tolerance_rad=math.radians(args.yaw_tolerance_deg),
-        action_timeout_s=args.action_timeout_s,
-        action_stall_timeout_s=args.action_stall_timeout_s,
-        max_unknown_path_m=args.max_unknown_path_m,
-        minimum_localization_quality=args.min_localization_quality,
     )
     return HermesAdapter(
         config,
         # 较低频率的导航帧供可视化；YOLOE 另从相机每个 RGB-D 包接收输入。
         on_continuous_frame=on_motion_frame,
-        camera_factory=camera_factory(args),
-        on_action_progress=on_action_progress, on_motion_plan=on_motion_plan,
+        camera_factory=_camera_factory(args),
+        on_action_progress=on_action_progress,
+        on_motion_plan=on_motion_plan,
         on_chassis_status=on_chassis_status,
         on_rgbd_frame=on_rgbd_frame,
         reset_maps=not args.preflight_only,
@@ -103,23 +114,26 @@ def run_preflight(args) -> int:
     return 0
 
 
-def camera_factory(args):
+def _camera_factory(args):
     """返回供 Adapter 调用的本地或远程 RGB-D 相机构造函数。"""
     if args.camera_source == "local":
         return D435iCamera
     from robot_nav.platforms.hermes.remote.camera_client import RemoteD435iCamera
 
     def remote_camera(_config, *, on_capture=None):
-        return RemoteD435iCamera(args.camera_endpoint, topic=args.camera_topic,
-            timeout_s=args.camera_timeout_s, on_capture=on_capture)
+        return RemoteD435iCamera(
+            args.camera_endpoint,
+            topic=args.camera_topic,
+            timeout_s=args.camera_timeout_s,
+            on_capture=on_capture,
+        )
+
     return remote_camera
 
 
-def _print_hermes_preflight(chassis) -> None:
+def _print_hermes_preflight(chassis: HermesAdapter) -> None:
     """只读设备状态和一帧数据，输出底盘健康、地图尺寸与相机连接摘要。"""
-    info = chassis.get_robot_info()
-    slam_state = chassis.get_slam_state()
-    health = chassis.get_robot_health()
+    info, slam_state, health = chassis.read_preflight_status()
     frame = chassis.read_frame()
     height = len(frame.obstacle_map.occupancy)
     width = len(frame.obstacle_map.occupancy[0]) if height else 0
@@ -131,9 +145,9 @@ def _print_hermes_preflight(chassis) -> None:
         f"{frame.pose.yaw_rad:.2f})，"
         f"mode={slam_state.mode}，"
         f"quality={slam_state.localization_quality}，"
-        f"health={_hermes_health_text(health)}，"
+        f"health={health.level}，"
         f"map={width}×{height}，"
-        f"相机={'已启用' if chassis.has_camera else '未启用'}。"
+        f"相机={'已启用' if frame.rgb is not None else '未启用'}。"
     )
 
 
@@ -187,13 +201,3 @@ def _override(value, default):
 def _angle_override(degrees, default_rad):
     """CLI 角度用度，外参与算法使用弧度；未覆盖时保留标定值。"""
     return default_rad if degrees is None else math.radians(degrees)
-
-
-def _hermes_health_text(health: HermesRobotHealth) -> str:
-    if health.has_fatal:
-        return "fatal"
-    if health.has_error:
-        return "error"
-    if health.has_warning:
-        return "warning"
-    return "ok"
