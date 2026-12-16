@@ -1,11 +1,4 @@
-"""运行组件装配：把 CLI 参数组装成底盘、感知与日志。
-
-两种环境共用同一套装配；设备创建与准备在 platforms/setup.py。
-导航循环由 navigation_loop.run_navigation 执行。
-阅读顺序：入口分派 → 运行日志生命周期 → 组件装配 → 各组件与回调的构造。
-
-``__main__.py`` 负责解析参数、按需读取场景确认凭据并调用本模块。
-"""
+"""装配日志、Rerun、感知和底盘。只有正式导航会进入公共运行循环。"""
 
 from __future__ import annotations
 
@@ -30,29 +23,22 @@ from robot_nav.recording.run_log import NavigationRunLogger, default_run_log_pat
 
 
 def run_entries(args: argparse.Namespace, api_key: str) -> int:
-    """环境准备独立分派，正式导航只走一套公共装配。"""
-    # 此处的 args 已完成文件配置与命令行合并；设备准备条件由 platforms.setup 检查。
+    """预检直接读设备。正式导航记录启动、异常和退出，始终关闭日志。"""
     validate_environment(args)
     if args.preflight_only:
         return run_preflight(args)
-    return _run_logged_navigation(args, api_key)
 
-
-def _run_logged_navigation(args: argparse.Namespace, api_key: str) -> int:
-    """记录一次运行的开始、异常与结束；组件装配和导航交给下一层。"""
     run_logger = _build_run_logger(args)
     return_code = 1
     error_message = None
     try:
         return_code = _assemble_and_run(args, api_key, run_logger)
     except RuntimeError as exc:
-        return_code = 1
         error_message = str(exc)
         run_logger.log_error(exc)
         print(f"{args.adapter} 导航停止：{exc}")
     # 中断和其他异常只记录后重抛；finally 仍负责写结束记录、关闭日志。
     except BaseException as exc:
-        return_code = 1
         error_message = f"{type(exc).__name__}: {exc}"
         run_logger.log_error(exc)
         raise
@@ -75,7 +61,7 @@ def _assemble_and_run(args: argparse.Namespace, api_key: str, run_logger: Naviga
     with _build_perception(args, api_key, visualization, run_logger, goal) as perception:
         with create_chassis(
             args,
-            on_motion_frame=optional_callback(visualization.on_motion_frame, "运动帧可视化"),
+            on_motion_frame=visualization.on_motion_frame,
             on_motion_plan=visualization.on_motion_plan,
             on_action_progress=_action_progress_callback(run_logger),
             on_chassis_status=visualization.on_chassis_status,
@@ -85,8 +71,9 @@ def _assemble_and_run(args: argparse.Namespace, api_key: str, run_logger: Naviga
             # 仅真机执行启动前移；随后两种环境进入完全相同的导航循环。
             prepare_navigation(args, chassis)
             return run_navigation(
-                chassis, goal, args.max_cycles,
-                perception, on_cycle=visualization.on_cycle, debug_frontier=args.debug_frontier,
+                chassis, goal, args.max_cycles, perception,
+                on_cycle=visualization.on_cycle,
+                debug_frontier=args.debug_frontier,
                 run_logger=run_logger,
             )
 
@@ -120,11 +107,11 @@ def _build_visualization(args: argparse.Namespace) -> _VisualizationCallbacks:
         recording_path=args.rerun_save, viewer=args.rerun_viewer,
     )
     return _VisualizationCallbacks(
-        on_cycle=visualizer.log_cycle,
-        on_motion_frame=visualizer.log_motion_frame,
+        on_cycle=optional_callback(visualizer.log_cycle, "导航可视化"),
+        on_motion_frame=optional_callback(visualizer.log_motion_frame, "运动帧可视化"),
         on_vlm_interaction=optional_callback(visualizer.log_vlm_interaction, "VLM 交互可视化"),
         on_motion_plan=optional_callback(visualizer.log_motion_plan, "路径可视化"),
-        on_semantic_event=visualizer.log_semantic_queue_event,
+        on_semantic_event=optional_callback(visualizer.log_semantic_queue_event, "感知队列可视化"),
         on_chassis_status=optional_callback(visualizer.log_chassis_status, "底盘状态可视化"),
     )
 
@@ -159,7 +146,7 @@ def _build_perception(
 def _build_scene_observer(
     args: argparse.Namespace,
     api_key: str,
-    on_vlm_interaction=None,
+    on_vlm_interaction,
 ) -> OpenAICompatibleSceneObserver:
     """仅校验服务配置，同一次导航中的多轮环视共用会话标识。"""
     session_id = uuid4().hex
@@ -180,13 +167,12 @@ def _build_scene_observer(
 
 def _perception_event_callback(on_event, run_logger: NavigationRunLogger):
     """队列事件分别送往 Rerun 和 JSONL，显示故障不影响日志。"""
-    visualization = optional_callback(on_event, "感知队列可视化")
 
     def callback(event):
         run_logger.log_semantic_queue_event(event)
         # 采样和编码计时只落 JSONL，不刷新感知可视化。
-        if visualization is not None and event["event"] not in ("scan_prepared", "yolo_frame"):
-            visualization(event)
+        if on_event is not None and event["event"] not in ("scan_prepared", "yolo_frame"):
+            on_event(event)
 
     return callback
 
@@ -211,9 +197,3 @@ class _VisualizationCallbacks:
     on_motion_plan: Optional[Callable] = None
     on_semantic_event: Optional[Callable] = None
     on_chassis_status: Optional[Callable] = None
-
-
-__all__ = [
-    "run_entries",
-    "run_navigation",
-]

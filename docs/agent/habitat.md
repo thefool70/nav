@@ -10,7 +10,7 @@
 
 | 最后可见的输出 | 下一步检查 |
 | --- | --- |
-| 只有渲染后端 | `pipeline/cli.py` 合并参数，`__main__.py` 仅为需要凭据的场景任务读取密钥，`_run_logged_navigation` 创建 JSONL。先看终端异常和日志路径。 |
+| 只有渲染后端 | `pipeline/cli.py` 合并参数，`__main__.py` 仅为需要凭据的场景任务读取密钥，`pipeline/launch.py::_build_run_logger` 创建 JSONL。先看终端异常和日志路径。 |
 | 有“详细运行日志” | 查 `data/run_logs/habitat-*.jsonl` 中 `run_start.configuration` 的 `config_files`、`no_rerun`、`rerun_viewer`。只有启用 Web 时才应看到 Viewer 地址。 |
 | 有 Viewer 地址 | `recording/visualization/rerun_view.py` 仍要发送布局。场景清单已在创建 Viewer 前解析，随后 `_build_perception` 配置可选场景客户端并启动 YOLOE。 |
 | 感知已就绪 | `platforms/setup.py::create_chassis` 才创建 Habitat、加载场景和 navmesh。仿真跳过真机启动前移，进入公共 `pipeline/navigation_loop.py`。 |

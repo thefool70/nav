@@ -30,7 +30,7 @@ flowchart TD
 | 层次 | 要回答的问题 | 主要实现 |
 | --- | --- | --- |
 | 环境观测 | 机器人在哪，周围有什么？ | [Hermes 适配器](../src/robot_nav/platforms/hermes/adapter.py) 或 [Habitat 适配器](../src/robot_nav/platforms/habitat/adapter.py) 提供统一导航帧 |
-| 环境理解 | 哪些地方可达，画面中有目标吗？ | [前沿提取](../src/robot_nav/navigation/exploration.py) 计算可达自由区与未知区的交界，[YOLOE](../src/robot_nav/perception/models/yoloe.py) 检测目标并分割轮廓 |
+| 环境理解 | 哪些地方可达，画面中有目标吗？ | [前沿提取](../src/robot_nav/navigation/frontiers.py) 计算可达自由区与未知区的交界，[YOLOE](../src/robot_nav/perception/models/yoloe.py) 检测目标并分割轮廓 |
 | 行为决策 | 继续探索，还是先处理目标？ | [导航入口](../src/robot_nav/navigation/navigator.py) 先处理当前线索和剩余历史线索，再考虑探索 |
 | 动作规划 | 朝哪看，往哪走，停在哪里？ | [扫描](../src/robot_nav/navigation/scan.py) 选朝向，[探索](../src/robot_nav/navigation/exploration.py) 选前沿或回退点，[目标搜索](../src/robot_nav/navigation/target_search.py) 选停靠位姿 |
 | 执行与反馈 | 动作完成了吗，失败后怎么办？ | [真机执行器](../src/robot_nav/platforms/hermes/motion_executor.py) 监控运动并报告结果，导航根据动作用途决定如何恢复 |
@@ -81,6 +81,7 @@ flowchart TD
 | 需要记住的事实 | 由谁维护 | 什么时候使用 |
 | --- | --- | --- |
 | 哪些格子自由、占用或未知 | 平台适配器维护地图，每帧提供只读的 `ObstacleMap` | 判断视线、选点、检查路径和可视化 |
+| 当前帧有哪些前沿和移动候选 | [前沿计算](../src/robot_nav/navigation/frontiers.py) 在同一帧、同一组排除点下复用结果，换帧后失效 | 扫描看完整边界，[探索决策](../src/robot_nav/navigation/exploration.py) 根据历史选择前进或回退 |
 | 哪些方向检查过、哪些分支待回退、当前在处理哪条线索 | 搜索核心更新 `SearchState`，运行循环传给下一周期 | 选择下一步，避免重复探索，处理动作失败 |
 | 哪张图产生了线索、哪些任务还在分析 | [SemanticPerception](../src/robot_nav/perception/session.py) 管理快照、检测队列、待领取线索和已否决实例 | 后台检测、登记扫描覆盖、用历史画面定位 |
 

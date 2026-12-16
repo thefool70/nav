@@ -8,17 +8,17 @@ import math
 from dataclasses import replace
 from typing import Optional
 
-from robot_nav.navigation.exploration import reachable_free_distances
+from robot_nav.navigation.frontiers import reachable_free_distances
 from robot_nav.navigation.scan_state import reset_scan_after_move
 from robot_nav.interfaces.geometry import (
     horizontal_camera_view,
     shortest_turn_to_heading,
     grid_cell_center_to_world,
     world_to_nearest_grid_cell,
+    wrap_angle,
 )
 from robot_nav.interfaces.types import (
     SearchMode,
-    ActionConstraint,
     ActionKind,
     ActionPurpose,
     NavigationFrame,
@@ -54,9 +54,9 @@ def continue_target_search(
 
     返回 None 表示没有待处理目标，导航入口可以继续扫描或探索。
     """
-    if state.active_target_clue is None:
-        return continue_object_history(frame, state)
     clue = state.active_target_clue
+    if clue is None:
+        return continue_object_history(frame, state)
     if state.object_approach.fallback_clue is None:
         state = replace(state, object_approach=replace(state.object_approach, fallback_clue=clue))
     if clue.map_frame_id != frame.obstacle_map.frame_id:
@@ -67,10 +67,10 @@ def continue_target_search(
     if state.phase is SearchPhase.REVISITING_TARGET:
         return _return_to_capture(frame, state)
     if state.phase is SearchPhase.APPROACHING_OBJECT:
-        if state.object_approach.destination is None:
+        context = state.object_approach
+        if context.destination is None:
             return plan_approach(frame, state)
         # 上一周期的停靠命令已同步执行完成；运动失败会清空 destination。
-        context = state.object_approach
         if goal.search_mode is SearchMode.SCENE:
             return object_result(
                 replace(state, phase=SearchPhase.CONFIRMING_SCENE),
@@ -144,7 +144,6 @@ def plan_approach(frame: NavigationFrame, state: SearchState) -> NavigationResul
         action=NavigationAction(
             ActionKind.MOVE_TO_POSE,
             destination=destination,
-            constraint=ActionConstraint.REQUIRE_KNOWN_PATH,
             purpose=ActionPurpose.APPROACH,
         ),
         destination_world_xy=position,
@@ -215,12 +214,10 @@ def finish_scene_confirmation(state: SearchState, confirmed: bool, **details) ->
 
 def recover_object_motion(
     purpose: ActionPurpose, state: SearchState, reason: str,
-) -> Optional[NavigationResult]:
+) -> NavigationResult:
     """接近失败清空目的地、下一帧换点；保底返回失败直接停止。"""
     if purpose in (ActionPurpose.FALLBACK, ActionPurpose.FALLBACK_TURN):
         return stop_at_fallback(state, f"保底返回失败，停在当前位置：{reason}")
-    if purpose != ActionPurpose.APPROACH:
-        return None
     cleared = replace(state, object_approach=replace(
         state.object_approach, destination=None,
     ))
@@ -286,7 +283,7 @@ def plan_object_standoff(frame, target_xy, tried_positions):
     center_row, center_col = world_to_nearest_grid_cell(target_xy, grid)
     steps = int(math.ceil(MAX_STANDOFF_M / grid.resolution_m)) + 1
     height = len(grid.occupancy)
-    width = len(grid.occupancy[0]) if height else 0
+    width = len(grid.occupancy[0])
     best = None
     for row in range(max(0, center_row - steps), min(height, center_row + steps + 1)):
         for col in range(max(0, center_col - steps), min(width, center_col + steps + 1)):
@@ -332,7 +329,6 @@ def _return_to_capture(frame: NavigationFrame, state: SearchState) -> Navigation
             action=NavigationAction(
                 ActionKind.MOVE_TO_POSE,
                 destination=clue.pose,
-                constraint=ActionConstraint.REQUIRE_KNOWN_PATH,
                 purpose=ActionPurpose.FALLBACK,
             ),
             destination_world_xy=(clue.pose.x_m, clue.pose.y_m),
@@ -363,4 +359,4 @@ def _near_tried_position(position, tried_positions):
 def _facing_target(position, target_xy, camera_yaw):
     """计算底盘最终朝向，并扣除相机安装 yaw，使相机朝向目标。"""
     yaw = math.atan2(target_xy[1] - position[1], target_xy[0] - position[0]) - camera_yaw
-    return Pose2D(position[0], position[1], (yaw + math.pi) % (2.0 * math.pi) - math.pi)
+    return Pose2D(position[0], position[1], wrap_angle(yaw))

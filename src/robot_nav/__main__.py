@@ -1,8 +1,4 @@
-"""robot-nav 启动入口：读取参数并分派仿真或真机导航。
-
-本模块只做三件事：读取参数、按需读取凭据、把控制权交给 :mod:`~robot_nav.pipeline.launch`。
-参数定义在 ``pipeline/cli.py``，装配在 ``pipeline/launch.py``，循环在 ``pipeline/navigation_loop.py``。
-"""
+"""解析命令行，仅为需要外部凭据的场景任务读取密钥，再交给启动层。"""
 
 from __future__ import annotations
 

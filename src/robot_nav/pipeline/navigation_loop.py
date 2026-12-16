@@ -1,25 +1,11 @@
-"""运行层：把底盘、语义感知与搜索核心连成完整的导航循环。
-
-阅读顺序：run_navigation 总循环 → run_navigation_cycle 单周期 → 下方内部步骤。
-单个周期的顺序固定为：
-
-1. 读取一帧底盘数据。
-2. 向感知模块取回已完成的分析结果（新增覆盖与目标线索）。
-3. 推进搜索核心一次决策，得到显式请求的动作或外部能力请求。
-4. 按请求提交扫描画面、定位物体或环视确认场景。
-5. 记录决策与计时，再同步执行动作，把执行结果交回核心解释。
-6. 总循环记录执行后的结果，判断退出条件。
-
-本模块只负责编排：换点、遮蔽区域、跳过父节点、放弃目标线索都由搜索核心决定。
-它不解析 ``debug`` 字符串来改变行为，只按 ``NavigationAction`` 的类型执行。
-"""
+"""运行循环负责取帧、补充感知、同步执行和记录。搜索核心决定下一步并解释失败。"""
 
 from __future__ import annotations
 
 from dataclasses import replace
 from functools import partial
 from time import monotonic
-from typing import Any, Callable, Mapping, Optional
+from typing import Callable
 
 from robot_nav.interfaces.chassis import (
     ChassisInterface,
@@ -42,7 +28,7 @@ from robot_nav.interfaces.types import (
     SearchState,
     TargetSearchGoal,
 )
-from robot_nav.navigation.exploration import FrameFrontierCache
+from robot_nav.navigation.frontiers import DecisionContext
 from robot_nav.navigation.navigator import (
     apply_execution_result,
     navigate,
@@ -57,11 +43,10 @@ from robot_nav.navigation.target_search import (
     scene_turn_failure,
 )
 from robot_nav.perception.session import MAX_SNAPSHOTS, SemanticPerception
-from robot_nav.recording.timing import TimingSpans, measure_stage
+from robot_nav.recording.timing import measure_stage
 from robot_nav.recording.run_log import (
     NavigationRunLogger,
     record_decision,
-    optional_callback,
     print_cycle,
     report_cycle_decision,
 )
@@ -75,45 +60,38 @@ def run_navigation(
     max_cycles: int,
     perception: SemanticPerception,
     *,
-    on_cycle=None,
+    on_cycle,
     debug_frontier: bool,
-    run_logger: Optional[NavigationRunLogger] = None,
+    run_logger: NavigationRunLogger,
 ) -> int:
-    """重复执行环境无关的单周期入口，直到完成、失败或达到上限。"""
-
-    state = None
+    """逐帧运行。纯等待不计入决策上限，提交扫描后进入等待仍算一次决策。"""
+    state = SearchState()
     cycle_index = 0
     decision_cycles = 0
-    on_cycle = optional_callback(on_cycle, "导航可视化")
+    record = partial(
+        record_decision,
+        on_cycle=on_cycle,
+        debug_frontier=debug_frontier,
+        run_logger=run_logger,
+    )
     while decision_cycles < max_cycles:
         cycle_index += 1
-        if run_logger is not None:
-            run_logger.log_cycle_start(cycle_index)
-        cycle_callback = partial(
-            record_decision, on_cycle=on_cycle, debug_frontier=debug_frontier,
-            run_logger=run_logger, cycle_index=cycle_index,
-        )
+        run_logger.log_cycle_start(cycle_index)
         result, submitted_scan = run_navigation_cycle(
-            chassis,
-            goal,
-            state,
-            perception,
-            on_cycle=cycle_callback,
-            on_timing=None if run_logger is None else run_logger.log_cycle_timing,
+            chassis, goal, state, perception,
+            on_cycle=record, on_timing=run_logger.log_cycle_timing,
         )
         state = result.state
-        if run_logger is not None:
-            run_logger.log_cycle_result(cycle_index, result)
+        run_logger.log_cycle_result(result)
         print_cycle(cycle_index, result)
 
-        if result.status is NavigationStatus.OK and state.phase is SearchPhase.WAITING_FOR_SEMANTICS:
-            # 纯等待不计数。新提交扫描后立即等结果仍是一次决策，不能因反复失败无限重采。
-            if submitted_scan:
-                decision_cycles += 1
+        waiting = result.status is NavigationStatus.OK and state.phase is SearchPhase.WAITING_FOR_SEMANTICS
+        if not waiting or submitted_scan:
+            decision_cycles += 1
+        if waiting:
             if decision_cycles < max_cycles:
                 perception.wait_for_result()
             continue
-        decision_cycles += 1
 
         if state.phase is SearchPhase.COMPLETE:
             return 0
@@ -136,42 +114,35 @@ def run_navigation(
 def run_navigation_cycle(
     chassis: ChassisInterface,
     goal: TargetSearchGoal,
-    state: Optional[SearchState],
+    state: SearchState,
     perception: SemanticPerception,
-    on_cycle: Optional[NavigationCycleCallback] = None,
-    on_timing: Optional[Callable[[dict], None]] = None,
+    *,
+    on_cycle: NavigationCycleCallback,
+    on_timing: Callable[[dict], None],
 ) -> tuple[NavigationResult, bool]:
-    """返回执行反馈和本周期是否提交了新扫描，供总循环区分采集与纯等待。
-
-    跨周期状态由 ``SearchState`` 显式传入和返回；后台任务与快照由感知模块管理。
-    ``on_timing`` 在执行动作前接收本周期阶段计时，不包含运动时长。
-    """
+    """读一帧，完成决策并同步执行。返回执行反馈及本周期是否提交了扫描。"""
     started = monotonic()
-    timings = [] if on_timing is not None else None
+    timings = []
     with measure_stage(timings, "cycle.read_frame"):
         frame = chassis.read_frame()
-    # 本周期补充感知后可能再次决策，复用同一帧的几何提取，避免重复计算。
-    frontier_cache = FrameFrontierCache(frame)
-    if timings is not None:
-        timings.extend(frame.acquisition_timings)
-
-    working_state = _prepare_state(frame, perception, state or SearchState())
+    timings.extend(frame.acquisition_timings)
+    cycle = DecisionContext(frame, timings)
+    state = _prepare_state(frame, perception, state)
     with measure_stage(timings, "cycle.navigate"):
-        decision = navigate(frame, goal, working_state, timings=timings, frontier_cache=frontier_cache)
-    # 核心只提出感知请求；运行层取得结果后，仍由核心决定下一步。
-    if decision.status in (NavigationStatus.NEEDS_OBJECT_LOCALIZATION,
-                            NavigationStatus.NEEDS_SCENE_CONFIRMATION):
-        chassis.stop()  # 历史定位和环视前，先确认上一次动作已经停止。
+        decision = navigate(cycle, goal, state)
+
+    # 历史定位和环视前必须结束上一动作。扫描则在感知接纳后才推进。
     submitted_scan = decision.status is NavigationStatus.NEEDS_SCAN_CAPTURE
+    if decision.status is NavigationStatus.NEEDS_OBJECT_LOCALIZATION:
+        chassis.stop()
     with measure_stage(timings, "cycle.supply_perception"):
-        decision = _supply_perception(frame, goal, decision, perception,
-            timings=timings, frontier_cache=frontier_cache,
-        )
+        decision = _supply_perception(cycle, goal, decision, perception)
     if decision.status is NavigationStatus.NEEDS_SCENE_CONFIRMATION:
         chassis.stop()
         _sync_perception_pause(decision.state, perception)
-        frame, decision = _confirm_scene_at_target(chassis, frame, goal, decision, perception,
-                                                  on_cycle=on_cycle)
+        frame, decision = _confirm_scene_at_target(
+            chassis, frame, goal, decision, perception, on_cycle=on_cycle,
+        )
     _sync_perception_pause(decision.state, perception)
     decision = _merge_perception_diagnostics(decision, perception)
 
@@ -193,8 +164,7 @@ def _confirm_scene_at_target(chassis, frame, goal, decision, perception, *, on_c
         perception.check_scene_snapshot_budget(views)
 
         turn = scene_turn(state, frame.pose, heading, index, len(headings))
-        if on_cycle is not None:
-            on_cycle(frame, turn)
+        on_cycle(frame, turn)
         executed = _execute_action(chassis, turn, frame)
         if executed.state.phase is not SearchPhase.CONFIRMING_SCENE:
             return frame, executed
@@ -210,10 +180,12 @@ def _confirm_scene_at_target(chassis, frame, goal, decision, perception, *, on_c
     confirmed = perception.scene_confirmed(analysis)
     if analysis.found is False:
         perception.reject_scene_objects(views, frame)
-    return frame, finish_scene_confirmation(state, confirmed,
+    return frame, finish_scene_confirmation(
+        state, confirmed,
         clue_id=clue.clue_id, class_text=clue.class_text,
         interaction_id=analysis.interaction_id, scene_found=analysis.found,
-        scene_confidence=analysis.confidence, view_count=len(views))
+        scene_confidence=analysis.confidence, view_count=len(views),
+    )
 
 
 def _prepare_state(
@@ -225,37 +197,34 @@ def _prepare_state(
     observed_views = perception.begin_cycle(frame)
     clue = perception.take_target_clue(frame.obstacle_map.frame_id, busy=target_handling_active(state))
     pending, pending_views = perception.pending_counts()
-    working_state = receive_perception(state, observed_views,
-        pending=pending, pending_views=pending_views, clue=clue)
+    working_state = receive_perception(
+        state, observed_views, pending=pending, pending_views=pending_views, clue=clue,
+    )
     _sync_perception_pause(working_state, perception)
     return working_state
 
 
 def _supply_perception(
-    frame: NavigationFrame,
+    cycle: DecisionContext,
     goal: TargetSearchGoal,
     decision: NavigationResult,
     perception: SemanticPerception,
-    *,
-    timings: Optional[TimingSpans] = None,
-    frontier_cache: Optional[FrameFrontierCache] = None,
 ) -> NavigationResult:
-    """按本周期请求补充一次定位或采集，拿到结果后在同一帧内继续决策。"""
+    """补充一次历史定位或扫描，复用本帧的地图与几何结果。"""
+    state = decision.state
     if decision.status is NavigationStatus.NEEDS_OBJECT_LOCALIZATION:
-        clue = decision.state.active_target_clue
-        if clue is None:
-            return decision
-        with measure_stage(timings, "observer.localize_object"):
-            localization = perception.localize_object(frame, clue)
-        return navigate(frame, goal, decision.state, object_localization=localization,
-            timings=timings, frontier_cache=frontier_cache,
-        )
+        with measure_stage(cycle.timings, "observer.localize_object"):
+            localization = perception.localize_object(cycle.frame, state.active_target_clue)
+        return navigate(cycle, goal, state, object_localization=localization)
 
     if decision.status is NavigationStatus.NEEDS_SCAN_CAPTURE:
-        _sync_perception_pause(decision.state, perception)
-        return _capture_scan_direction(frame, decision, perception,
-            timings=timings, frontier_cache=frontier_cache,
-        )
+        _sync_perception_pause(state, perception)
+        with measure_stage(cycle.timings, "observer.capture_scan"):
+            coverage = prepare_scan_capture(cycle, state)
+            perception.submit_scan(cycle.frame, coverage=coverage)
+        pending, pending_views = perception.pending_counts()
+        state = receive_perception(state, pending=pending, pending_views=pending_views)
+        return record_scanned_direction(cycle, state, coverage)
 
     return decision
 
@@ -273,23 +242,29 @@ def _execute_action(
 
     try:
         _send(chassis, action, frame)
-    except (MotionStalledError, MotionPathUnknownError, RecoverableMotionError) as exc:
-        if isinstance(exc, MotionPathUnknownError):
-            execution = ActionExecutionResult(ActionOutcome.PATH_UNKNOWN, str(exc),
-                rejected_path_world_xy=exc.path_world_xy,
-                unknown_length_m=exc.unknown_length_m, limit_m=exc.limit_m,
-                total_path_length_m=exc.total_path_length_m)
-        elif isinstance(exc, MotionBlockedError):
-            execution = ActionExecutionResult(ActionOutcome.PATH_BLOCKED, str(exc))
-        else:
-            execution = ActionExecutionResult(
-                ActionOutcome.STALLED if isinstance(exc, MotionStalledError)
-                else ActionOutcome.INTERRUPTED, str(exc))
-        recovered = apply_execution_result(decision, execution)
+    except (MotionStalledError, RecoverableMotionError) as exc:
+        recovered = apply_execution_result(decision, _motion_failure(exc))
         if recovered is None:
             raise
         return recovered
     return apply_execution_result(decision, ActionExecutionResult(ActionOutcome.SUCCEEDED))
+
+
+def _motion_failure(exc: RuntimeError) -> ActionExecutionResult:
+    """将底盘已确认停止的可恢复错误转为搜索核心使用的动作反馈。"""
+    if isinstance(exc, MotionPathUnknownError):
+        return ActionExecutionResult(
+            ActionOutcome.PATH_UNKNOWN, str(exc),
+            rejected_path_world_xy=exc.path_world_xy,
+            unknown_length_m=exc.unknown_length_m,
+            limit_m=exc.limit_m,
+            total_path_length_m=exc.total_path_length_m,
+        )
+    if isinstance(exc, MotionBlockedError):
+        return ActionExecutionResult(ActionOutcome.PATH_BLOCKED, str(exc))
+    if isinstance(exc, MotionStalledError):
+        return ActionExecutionResult(ActionOutcome.STALLED, str(exc))
+    return ActionExecutionResult(ActionOutcome.INTERRUPTED, str(exc))
 
 
 def _sync_perception_pause(state, perception):
@@ -299,39 +274,17 @@ def _sync_perception_pause(state, perception):
     )
 
 
-def _capture_scan_direction(
-    frame: NavigationFrame,
-    decision: NavigationResult,
-    perception: SemanticPerception,
-    *,
-    timings: Optional[TimingSpans] = None,
-    frontier_cache: Optional[FrameFrontierCache] = None,
-) -> NavigationResult:
-    """导航冻结当前帧的扫描覆盖，感知接纳后才推进扫描。"""
-    state = decision.state
-    with measure_stage(timings, "observer.capture_scan"):
-        coverage = prepare_scan_capture(
-            frame, state, timings=timings, frontier_cache=frontier_cache,
-        )
-        perception.submit_scan(frame, coverage=coverage)
-    pending, pending_views = perception.pending_counts()
-    state = receive_perception(state, pending=pending, pending_views=pending_views)
-    return record_scanned_direction(frame, state, coverage,
-        timings=timings, frontier_cache=frontier_cache,
-    )
-
-
 def _merge_perception_diagnostics(
     decision: NavigationResult,
     perception: SemanticPerception,
 ) -> NavigationResult:
     """把观测器诊断并入日志详情；仅用于解释与记录，不参与决策。"""
-    details: Mapping[str, Any] = perception.diagnostics()
-    return replace(decision, debug=replace(decision.debug, details={**decision.debug.details, **details}))
+    details = {**decision.debug.details, **perception.diagnostics()}
+    return replace(decision, debug=replace(decision.debug, details=details))
 
 
 def _send(chassis: ChassisInterface, action: NavigationAction, frame: NavigationFrame) -> None:
-    """按动作类型与约束选择已校验的已知空间移动或直接相对移动。"""
+    """原地转向走普通接口，世界目标按决策帧的地图和位姿执行。"""
     command = action_command(action, frame.pose)
     if command is None:
         raise RecoverableMotionError("动作缺少相对移动量。")
@@ -341,8 +294,4 @@ def _send(chassis: ChassisInterface, action: NavigationAction, frame: Navigation
         # 所有受约束动作都用决策时的地图检查路径，用同帧位姿固定世界目标。
         chassis.send_relative_pose_in_known_space(command, frame.obstacle_map, reference_pose=frame.pose)
     else:
-        # 没有已知区约束的动作（如扫描转向）走普通同步执行接口。
         chassis.send_relative_pose(command)
-
-
-__all__ = ["NavigationCycleCallback", "run_navigation", "run_navigation_cycle"]

@@ -3,7 +3,7 @@
 [状态机与代码入口](../diagrams/navigation-state-machine.png) · [可编辑源图](../diagrams/navigation-state-machine.drawio) · [搜索主线](../algorithm.md)
 
 源码路径相对 `src/robot_nav/`。主循环见 `pipeline/navigation_loop.py`，分派与执行反馈见
-`navigation/navigator.py`。下文的 `exploration.py`、`scan.py`、`scan_state.py`、`target_search.py` 均在 `navigation/` 下。
+`navigation/navigator.py`。下文的 `frontiers.py`、`exploration.py`、`scan.py`、`scan_state.py`、`target_search.py` 均在 `navigation/` 下。
 
 ## 先还原出问题的周期
 
@@ -23,15 +23,17 @@
 
 ## 看得到边界，为什么没有移动候选
 
-从 `exploration.py::refresh_frontier_regions` 追到 `extract_frontiers`。同一帧、同一组排除点才复用 `FrameFrontierCache` 的几何结果，区域屏蔽和 ID 关联在缓存外。
+从 `exploration.py::refresh_frontier_regions` 追到 `frontiers.py::extract_frontiers`。
+`run_navigation_cycle` 取帧后创建 `DecisionContext`，其中 `frontiers()` 按排除点复用几何结果。
+采图后若上一移动刚被标为已探索，排除点会改变，同一帧也要重算。区域屏蔽和 ID 关联始终在缓存外。
 
 | 判定位置 | 输入与排除条件 |
 | --- | --- |
 | `reachable_free_distances` | 前沿与停靠共用四邻接 BFS。原始自由格还要通过车身净空。机器人所在格不可用时，取欧氏格距最近的可通行格作起点。没有自由格则返回空 |
 | `_find_frontier_cells` | 可达格的八邻域内至少有一个图内未知格。地图外不产生前沿，但会计入路径未知长度 |
 | `_filter_frontier_holes` | 仅 `from_laser_scan=True` 时检查前沿邻接的未知区。按原始占用八连通，封闭且面积 ≤ 0.05 m² 才忽略，触图边或超面积则保留。只影响本次边界与未知侧朝向，不填地图 |
-| `_merge_frontier_fragments` | 先按八邻接成段，连续段不按长度拆开。断段沿四邻可达格距离在 `int(0.30 / resolution_m)` 步内且未知侧朝向夹角 ≤ 45° 才合并。合并后看包围框对角跨度，至少 0.50 m |
-| `_build_frontier_candidates` | 代表点沿 BFS 路径至少 0.35 m，离历史尝试点须大于 `max(0.40 m, 2 格)`。每片只选一个，先比较周围障碍净空，再看与合格点质心的距离、路径步数和行列号 |
+| `_merge_frontier_fragments` | 先按八邻接成段，连续段不按长度拆开。断段沿四邻可达格距离在 `int(0.30 / resolution_m)` 步内且未知侧朝向夹角 ≤ 45° 才合并 |
+| `_build_frontier_candidates` | 合并后的包围框对角跨度至少 0.50 m。代表点沿 BFS 路径至少 0.35 m，离历史尝试点须大于 `max(0.40 m, 2 格)`。每片只选一个，先比较周围障碍净空，再看与合格点质心的距离、路径步数和行列号 |
 | `match_frontier_regions` | 先排除被屏蔽边界，再关联本轮区域，由 `refresh_frontier_regions` 提交新状态。采图时的覆盖计算只使用完整边界 |
 
 - `state.frontier_hole_filter.applied=false` 表示未执行过滤，例如 Habitat 或本帧无可通行格。`ignored_hole_count` 数孔洞，`ignored_frontier_cell_count` 数被移除的边界格。
@@ -88,7 +90,8 @@
 | 返回节点失败，或下帧距父节点仍大于 0.25 m | `motion.backtrack_recovered`，跳过栈顶，释放该节点的暂存方向。查 `issue_kind`、`skipped_backtrack_node_id`、`released_frontier_ids`。未到达时另有 `distance_to_parent_m` |
 
 - `filter_blocked_frontier_regions` 保留匹配过的完整边界，按自由区邻域过滤后续候选。换代表点、分裂或暂时消失不会清空本次运行的屏蔽记录。缺少要屏蔽的完整区域时，`recover_frontier_motion` 返回 `None`，运行层传播原异常。
-- `pipeline/navigation_loop.py::_send` 对探索、恢复、回退、目标接近和保底返回都传决策时的地图与位姿。
+- `interfaces/types.py::NavigationAction.constraint` 由 `kind` 决定。仅 `TURN_IN_PLACE` 走普通接口。
+  `pipeline/navigation_loop.py::_send` 对探索、恢复、回退、目标接近和保底返回都传决策时的地图与位姿。
   `interfaces/geometry.py::measure_unknown_path_length` 按实际路径计未知格和地图外长度。`navigator.py::apply_execution_result` 给已恢复的 `PATH_UNKNOWN` 写入 `unknown_path_length_m`、`unknown_path_limit_m` 和 `checked_path_length_m`。
   真机人工墙与导航的区域屏蔽分属两层。设备取消或确认停止失败会中止运行，不进入上述恢复。
 
@@ -110,7 +113,7 @@
 ## 长时间等待或提前退出
 
 - `exploration.py::wait_for_semantics_or_finish` 在分支栈耗尽时检查 `pending_semantic_jobs`。有待处理工作则 `perception.wait`。
-  `navigator.py::navigate` 在等待中仍重查移动候选和未覆盖的局部边界。区别于 `object.wait_history`，后者优先处理剩余历史。
+  `scan.py::continue_scanning` 在等待中仍重查移动候选和未覆盖的局部边界。`object.wait_history` 则优先处理剩余历史。
 - `_sync_perception_pause` 在处理目标、还有排队线索或已到终态时暂停普通分析。查 `semantic_background_paused` 和 `semantic_clues_waiting`。
   只有保底线索 `fallback_clue` 时不会维持暂停，恢复后也可接纳新的视频候选。
 - `pipeline/navigation_loop.py::run_navigation` 区分日志周期 `cycle` 与决策次数。`run_navigation_cycle` 返回的 `submitted_scan` 为真时，立即进入等待也会占用一次额度。

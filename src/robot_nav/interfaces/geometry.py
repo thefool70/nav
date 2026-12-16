@@ -33,7 +33,7 @@ def action_command(
     """将世界系目标位姿转换为以输入帧为基准的相对位姿（米、弧度）。"""
     if action is None:
         return None
-    if action.action is not ActionKind.MOVE_TO_POSE:
+    if action.kind is ActionKind.TURN_IN_PLACE:
         return action.command
     destination = action.destination
     if destination is None:

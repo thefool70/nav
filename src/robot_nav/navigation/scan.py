@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_right
 from dataclasses import replace
-from typing import Iterable, Optional, Sequence, Tuple
+from typing import Iterable, Sequence, Tuple
 
 from robot_nav.interfaces.geometry import (
     WorldPoint,
@@ -37,14 +37,14 @@ from robot_nav.interfaces.types import (
     result,
 )
 from robot_nav.navigation.exploration import (
-    FrameFrontierCache,
-    extract_frame_frontiers,
     refresh_frontier_regions,
     select_exploration_target,
     tried_candidate_points,
+    wait_for_semantics_or_finish,
 )
+from robot_nav.navigation.frontiers import DecisionContext
 from robot_nav.navigation.scan_state import reset_scan_after_move, scan_coverage_details
-from robot_nav.recording.timing import TimingSpans, measure_stage
+from robot_nav.recording.timing import measure_stage
 
 
 TURN_TOLERANCE_RAD = math.radians(5.0)
@@ -62,24 +62,25 @@ SAME_POSITION_REUSE_M = 0.10
 
 
 def continue_scanning(
-    frame: NavigationFrame,
+    cycle: DecisionContext,
     state: SearchState,
-    *,
-    timings: Optional[TimingSpans] = None,
-    frontier_cache: Optional[FrameFrontierCache] = None,
 ) -> NavigationResult:
     """每轮都按未观察的局部 Frontier 扫描；没有待查方向时采集当前画面。"""
+    frame = cycle.frame
     planning_details = {}
     if not state.scan_headings_world_rad:
         try:
-            state, frontiers = refresh_frontier_regions(frame, state,
-                timings=timings, frontier_cache=frontier_cache,
-            )
+            state, frontiers = refresh_frontier_regions(cycle, state)
             local_points = frontier_observation_points(frame, frontiers.boundary_cells)
             # 待分析视角也暂时避免重复采集；只有分析成功才会登记为已检查覆盖。
             points = unobserved_observation_points(
                 local_points, frame, state.observed_views + state.pending_observation_views,
             )
+            # 等待期间只在有新方向或未覆盖边界时重启扫描，沿用这次计算的可见点。
+            if state.phase is SearchPhase.WAITING_FOR_SEMANTICS:
+                if not frontiers.candidates and not points:
+                    return wait_for_semantics_or_finish(state)
+                state = reset_scan_after_move(state)
             if points:
                 headings = build_unobserved_scan_headings(frame, points)
             else:
@@ -134,19 +135,17 @@ def continue_scanning(
 
 
 def prepare_scan_capture(
-    frame: NavigationFrame,
+    cycle: DecisionContext,
     state: SearchState,
-    *,
-    timings: Optional[TimingSpans] = None,
-    frontier_cache: Optional[FrameFrontierCache] = None,
 ) -> ObservationView:
     """合并扫描计划中的观察点和拍摄时的可见边界，不修改移动候选或区域历史。"""
+    frame = cycle.frame
     tried_points = tried_candidate_points(state.observation_history)
-    with measure_stage(timings, "snapshot.frontier_preview"):
-        frontiers = extract_frame_frontiers(frame, tried_points, cache=frontier_cache, timings=timings)
-    with measure_stage(timings, "snapshot.observation_points"):
+    with measure_stage(cycle.timings, "snapshot.frontier_preview"):
+        frontiers = cycle.frontiers(tried_points)
+    with measure_stage(cycle.timings, "snapshot.observation_points"):
         points = frontier_observation_points(frame, frontiers.boundary_cells)
-    with measure_stage(timings, "snapshot.coverage"):
+    with measure_stage(cycle.timings, "snapshot.coverage"):
         # 计划开始时冻结的观察点也要登记，即使转向后当前边界已变化。
         return capture_observation_view(
             frame, observation_points=state.scan_observation_points + points,
@@ -154,25 +153,16 @@ def prepare_scan_capture(
 
 
 def record_scanned_direction(
-    frame: NavigationFrame,
+    cycle: DecisionContext,
     state: SearchState,
     captured_view: ObservationView,
-    *,
-    timings: Optional[TimingSpans] = None,
-    frontier_cache: Optional[FrameFrontierCache] = None,
 ) -> NavigationResult:
     """登记实际提交的覆盖，直接用采集数推进扫描；这里不重复采样或判断目标。"""
     scanned_state = replace(state, scan_views=state.scan_views + (captured_view,))
     if len(scanned_state.scan_views) < len(state.scan_headings_world_rad):
-        return continue_scanning(
-            frame, scanned_state,
-            timings=timings, frontier_cache=frontier_cache,
-        )
+        return continue_scanning(cycle, scanned_state)
     # 末张扫描提交后直接按地图选点，检测结果由运行层在后续周期接收。
-    return select_exploration_target(
-        frame, scanned_state,
-        timings=timings, frontier_cache=frontier_cache,
-    )
+    return select_exploration_target(cycle, scanned_state)
 
 
 def recover_scan_turn(state: SearchState, reason: str) -> NavigationResult:
@@ -272,7 +262,7 @@ def capture_observation_view(
     origin = camera_world_position(frame)
     heading = frame.pose.yaw_rad + camera_center_offset_rad
     depth_available = _aligned_depth_available(frame)
-    map_points = set(_local_coverage_points(frame))
+    map_points = _local_coverage_points(frame)
     # Frontier 格心未必落在固定采样网格上，显式记录才能按同一点复用检查结果。
     map_points.update(
         point for point in observation_points
@@ -385,11 +375,11 @@ def _total_turn_distance(
     return total_turn
 
 
-def _local_coverage_points(frame: NavigationFrame) -> Tuple[WorldPoint, ...]:
+def _local_coverage_points(frame: NavigationFrame) -> set[WorldPoint]:
     """采样当前图像可记录的局部覆盖；这些点本身不用于发起扫描。"""
     origin = camera_world_position(frame)
     spacing = OBSERVATION_SPACING_M
-    points = []
+    points = set()
     for ix in range(
         math.ceil((origin[0] - OBSERVATION_RANGE_M) / spacing),
         math.floor((origin[0] + OBSERVATION_RANGE_M) / spacing) + 1,
@@ -404,10 +394,10 @@ def _local_coverage_points(frame: NavigationFrame) -> Tuple[WorldPoint, ...]:
                 MIN_OBSERVATION_DISTANCE_M <= distance <= OBSERVATION_RANGE_M
                 and _has_map_line_of_sight(frame.obstacle_map, origin, point)
             ):
-                points.append(point)
+                points.add(point)
     # 记录首层未知边界的覆盖，后续地图公开时可复用；不推测边界后方可见。
-    points.extend(_visible_unknown_boundary_points(frame.obstacle_map, origin))
-    return tuple(sorted(set(points)))
+    points.update(_visible_unknown_boundary_points(frame.obstacle_map, origin))
+    return points
 
 
 def _visible_unknown_boundary_points(

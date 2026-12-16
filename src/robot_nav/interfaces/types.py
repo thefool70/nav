@@ -208,12 +208,10 @@ class ObservationView:
 
 @dataclass(frozen=True)
 class FrontierCandidate:
-    """一次扫描中发现的前沿候选点。row、col 为在障碍图中的栅格坐标，
-    world_xy 为世界坐标（米）；heading_world_rad 为朝向该候选点的世界
-    系方向（弧度）；frontier_cells 保存该前沿包含的全部栅格；
-    frontier_cell_count 为其栅格数；frontier_span_m 为聚类完整栅格包围框的
-    对角跨度（米）；path_distance_m 为沿路径到该点的距离（米）；
-    score 为新候选的几何优先级，deferred_order 非空时按暂存顺序恢复。"""
+    """一片前沿及其移动代表点。格坐标为 (row, col)，世界坐标和跨度用米表示。
+
+    score 用于新方向排序，deferred_order 记录暂存方向的父节点序号与原排名。
+    """
 
     candidate_id: str
     row: int
@@ -221,7 +219,6 @@ class FrontierCandidate:
     world_xy: Tuple[float, float]
     heading_world_rad: float
     frontier_cells: Tuple[Tuple[int, int], ...]
-    frontier_cell_count: int
     frontier_span_m: float
     path_distance_m: float
     score: float
@@ -242,30 +239,13 @@ class FrontierRegion:
 
 @dataclass(frozen=True)
 class BlockedFrontierRegion:
-    """因未知路径长度超限被屏蔽的整片边界，独立于当前候选及其编号保存。
+    """因未知路径超限或路径受阻被屏蔽的整片边界，独立于当前候选及其编号保存。
 
     boundary_world_xy 保留已关联的区域边界；本次运行中不自动解除屏蔽。
     """
 
     region_id: str
     boundary_world_xy: Tuple[Tuple[float, float], ...]
-
-
-@dataclass(frozen=True)
-class TargetEstimate:
-    """对目标位置的估计结果。target_base_xy 为目标在机器人 base 坐标系下
-    的坐标（米，前 x 左 y），target_world_xy 为世界坐标系坐标（米）；
-    distance_m 为距离（米），bearing_rad 为机器人局部系方位角（弧度）；
-    sample_count 为参与估计的观测样本数。失败时 target_base_xy、
-    target_world_xy、distance_m、bearing_rad 为 None。"""
-
-    success: bool
-    reason: str
-    target_base_xy: Optional[Tuple[float, float]] = None
-    target_world_xy: Optional[Tuple[float, float]] = None
-    distance_m: Optional[float] = None
-    bearing_rad: Optional[float] = None
-    sample_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -321,46 +301,41 @@ class ObservationNode:
 
 @dataclass(frozen=True)
 class SearchState:
-    """语义目标搜索的周期状态。scan_headings_world_rad 为世界系扫描朝向
-    序列，scan_views 按采集顺序保存本轮固定画面的覆盖，长度就是下一个扫描
-    方向的下标；observation_history 按时间顺序保存实际探索移动。
-    observed_views 只记录 YOLOE 已完成检测的扫描视角。
-    pending_observation_views 单独保存待检测覆盖，仅用于避免重复采集。
-    pending_semantic_jobs 含在途、待接收结果、采样和排队线索。
-    scan_observation_points 保存本轮局部待检查 Frontier 边界点，随扫描计划冻结；
-    scan_local_point_count 是复用已检查覆盖前的局部可见 Frontier 点数。
-    frontier_regions 保存当前有效区域及旧方向的暂存顺序；active_frontier_id
-    标识最近选择的区域，扫描转向不改变新旧方向的优先级。
-    blocked_frontier_regions 保留因未知路径超限或持续受阻被取消的完整区域，防止换代表点重试。
-    branch_node_ids 按根到叶保存当前分支的出发节点；逐个返回，已退完节点出栈。
-    backtrack_node_id 是正在返回的栈顶父节点，到达后才检查该节点的暂存方向。
-    active_target_clue 在物体定位、接近和保底返回期间保留拍摄位姿与快照编号。
-    object_approach 保存定位和重试记录，以及所有历史无法定位时的保底返回线索。
-
-    本状态只由搜索核心更新；感知模块与运行层只读取，不代为修改。"""
+    """由搜索核心更新，运行层传给下一周期。帧内几何缓存和感知快照各自独立。"""
 
     phase: SearchPhase = SearchPhase.SCANNING
+
+    # 本轮冻结的扫描计划。已采集视角的数量就是下一朝向的下标。
     scan_headings_world_rad: Tuple[float, ...] = ()
-    observation_history: Tuple[ObservationNode, ...] = ()
     scan_views: Tuple[ObservationView, ...] = ()
+    scan_observation_points: Tuple[Tuple[float, float], ...] = ()
+    scan_local_point_count: int = 0  # 扣除可复用覆盖之前的可见边界点数
+
+    # 只有 YOLOE 已完成的扫描才算已检查。待处理视角临时防止重复拍摄。
+    observed_views: Tuple[ObservationView, ...] = ()
+    pending_observation_views: Tuple[ObservationView, ...] = ()
+    pending_semantic_jobs: int = 0  # 含打包、在途、待领取结果和未消费线索
+
+    # 跨帧维护区域编号与暂存顺序。因路径超限或受阻被屏蔽的区域保留到任务结束。
     frontier_regions: Tuple[FrontierRegion, ...] = ()
-    # 最近一次 Frontier 提取的孔洞过滤统计，每次刷新覆盖，不是累计屏蔽。
+    next_frontier_region_id: int = 0
+    active_frontier_id: Optional[str] = None
+    blocked_frontier_regions: Tuple[BlockedFrontierRegion, ...] = ()
+
+    # 最近一次提取的孔洞过滤统计，每次刷新覆盖。
     frontier_hole_filter_applied: bool = False
     ignored_frontier_hole_count: int = 0
     ignored_frontier_hole_area_m2: float = 0.0
     ignored_frontier_cell_count: int = 0
-    next_frontier_region_id: int = 0
-    active_frontier_id: Optional[str] = None
-    observed_views: Tuple[ObservationView, ...] = ()
-    scan_observation_points: Tuple[Tuple[float, float], ...] = ()
-    scan_local_point_count: int = 0
-    blocked_frontier_regions: Tuple[BlockedFrontierRegion, ...] = ()
-    backtrack_node_id: Optional[str] = None
+
+    # 历史保留所有探索移动。分支栈只存当前路径，回退时先返回栈顶的出发点。
+    observation_history: Tuple[ObservationNode, ...] = ()
     branch_node_ids: Tuple[str, ...] = ()
-    pending_semantic_jobs: int = 0
+    backtrack_node_id: Optional[str] = None
+
+    # 线索标识拍摄时刻与位姿。定位结果、停靠重试和保底返回记录在接近状态中。
     active_target_clue: Optional[TargetClue] = None
     object_approach: ObjectApproachState = field(default_factory=ObjectApproachState)
-    pending_observation_views: Tuple[ObservationView, ...] = ()
 
 
 class NavigationStatus(Enum):
@@ -378,12 +353,10 @@ class NavigationStatus(Enum):
 class ActionKind(Enum):
     """搜索核心要求执行的动作类型。运行层按类型执行，不解析字符串步骤名。
 
-    MOVE_TO_POSE 指定世界系目标位姿，路径约束单独声明；TURN_IN_PLACE 为原地转向；
-    MOVE_RELATIVE 为不校验未知路径的直接相对移动。"""
+    MOVE_TO_POSE 指定世界系目标位姿，沿途检查未知路径长度。TURN_IN_PLACE 只请求原地转向。"""
 
     MOVE_TO_POSE = "move_to_pose"
     TURN_IN_PLACE = "turn_in_place"
-    MOVE_RELATIVE = "move_relative"
 
 
 class ActionConstraint(Enum):
@@ -396,7 +369,6 @@ class ActionConstraint(Enum):
 class ActionPurpose(Enum):
     """动作的算法用途，供采样策略和失败恢复使用。"""
 
-    OTHER = "other"
     SCAN_TURN = "scan.turn"
     EXPLORE = "explore.move"
     RESUME = "explore.resume"
@@ -409,20 +381,21 @@ class ActionPurpose(Enum):
 
 @dataclass(frozen=True)
 class NavigationAction:
-    """搜索核心请求执行的一个动作。
+    """世界目标给 destination，原地转向给 command。purpose 决定失败恢复分支。"""
 
-    destination 为世界系目标位姿；command 为相对移动量；两者按
-    action 类型择一。purpose 用于核心解释执行结果后决定后续，例如区分
-    "扫描转向"与"接近目标转向"的可恢复失败处理。
-    """
-
-    action: ActionKind
-    constraint: ActionConstraint = ActionConstraint.NONE
+    kind: ActionKind
+    purpose: ActionPurpose
     destination: Optional[Pose2D] = None
     command: Optional[RelativePoseCommand] = None
-    purpose: ActionPurpose = ActionPurpose.OTHER
     candidate_id: Optional[str] = None
     node_id: Optional[str] = None
+
+    @property
+    def constraint(self) -> ActionConstraint:
+        """所有世界目标都用决策地图检查路径，只有原地转向走普通接口。"""
+        if self.kind is ActionKind.TURN_IN_PLACE:
+            return ActionConstraint.NONE
+        return ActionConstraint.REQUIRE_KNOWN_PATH
 
 
 class ActionOutcome(Enum):
@@ -481,7 +454,7 @@ def result(
 ) -> NavigationResult:
     """集中构造单周期结果，使各行为只描述状态变化与请求的动作。
 
-    ``stage`` 只用于日志说明；运行层按 ``action.action`` 执行，不解析该字符串。
+    ``stage`` 只用于日志说明；运行层按 ``action.kind`` 执行，不解析该字符串。
     """
     return NavigationResult(
         status=status,

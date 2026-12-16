@@ -110,7 +110,7 @@ cd /home/hri/data_publisher
 5. `virtual_walls.py::VirtualWalls.apply` 在组帧锁内平移墙格索引，只复制墙所在行。车身净空半径 0.36 m，`interfaces/clearance.py` 按需计算。`from_laser_scan` 仅标识来源，控制前沿小孔洞过滤。
 
 按同一 `cycle` 对照 `cycle_decision.obstacle_map` 的 `origin`、`resolution_m`、`robot_cell_state`、`unknown_cells`、`virtual_wall_cells` 和 `cycle_decision.camera.origin_in_obstacle_map`。
-光心与车身中心可能分属两格。起点无自由圆豁免。若脚下未知，`navigation/exploration.py::reachable_free_distances` 从最近自由格起算，实际路径仍从车体位置起算。
+光心与车身中心可能分属两格。起点无自由圆豁免。若脚下未知，`navigation/frontiers.py::reachable_free_distances` 从最近自由格起算，实际路径仍从车体位置起算。
 `--startup-forward-m 0` 和 `--max-unknown-path-m 0` 同用时，前置相机留下的短未知段可能触发取消。
 
 ### 世界目标偏移或路径被拒绝

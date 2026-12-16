@@ -9,14 +9,6 @@ import math
 from dataclasses import replace
 from typing import Optional, Tuple
 
-from robot_nav.navigation.exploration import (
-    FrameFrontierCache,
-    recover_frontier_motion,
-    refresh_frontier_regions,
-    wait_for_semantics_or_finish,
-    continue_backtracking,
-    recover_backtrack_issue,
-)
 from robot_nav.interfaces.types import (
     ActionExecutionResult,
     ActionOutcome,
@@ -32,78 +24,41 @@ from robot_nav.interfaces.types import (
     ObservationView,
     TargetClue,
 )
-from robot_nav.navigation.scan import (
-    continue_scanning,
-    frontier_observation_points,
-    unobserved_observation_points,
-    recover_scan_turn,
+from robot_nav.navigation.exploration import (
+    continue_backtracking,
+    recover_backtrack_issue,
+    recover_frontier_motion,
 )
-from robot_nav.navigation.scan_state import reset_scan_after_move
+from robot_nav.navigation.frontiers import DecisionContext
+from robot_nav.navigation.scan import continue_scanning, recover_scan_turn
 from robot_nav.navigation.target_search import (
-    recover_object_motion,
     continue_target_search,
     discard_object_clue,
+    recover_object_motion,
 )
-from robot_nav.recording.timing import TimingSpans
 
 
 def navigate(
-    frame: NavigationFrame,
+    cycle: DecisionContext,
     goal: TargetSearchGoal,
-    state: Optional[SearchState] = None,
+    state: SearchState,
     *,
     object_localization: Optional[ObjectLocalization] = None,
-    timings: Optional[TimingSpans] = None,
-    frontier_cache: Optional[FrameFrontierCache] = None,
 ) -> NavigationResult:
-    """推进一个导航周期，并返回本周期请求的动作和下一周期状态。
-
-    ``frame`` 来自底盘 Adapter，感知结果由运行层从异步视觉队列取得后传入。
-    函数本身不读设备、不调用模型，也不发送命令。
-    """
+    """先处理目标和历史线索，再按实际阶段回退或扫描。运行层负责终态退出。"""
+    frame = cycle.frame
     reason = validation_error(frame, goal, object_localization)
     if reason is not None:
-        return invalid_result(state, reason)
+        failed_state = replace(state, phase=SearchPhase.FAILED)
+        return result(NavigationStatus.INVALID_INPUT, failed_state, "input", reason)
 
-    working_state = state or SearchState()
-    if working_state.phase is SearchPhase.STOPPED:
-        return result(NavigationStatus.OK, working_state, "stopped", "导航已经停止。")
-    if working_state.phase is SearchPhase.COMPLETE:
-        return result(NavigationStatus.OK, working_state, "complete", "语义搜索已经完成。")
-    if working_state.phase is SearchPhase.FAILED:
-        return result(
-            NavigationStatus.NO_SOLUTION,
-            working_state,
-            "failed",
-            "语义搜索已经结束，当前状态没有可继续的方向。",
-        )
-    # 目标线索优先于常规探索；处理期间继续既定线索，不被新 Frontier 插队。
-    target_result = continue_target_search(frame, goal, working_state, object_localization)
+    target_result = continue_target_search(frame, goal, state, object_localization)
     if target_result is not None:
         return target_result
-    # 等待并非终态：新帧若出现可用方向，仍可重新进入扫描与探索。
-    if working_state.phase is SearchPhase.WAITING_FOR_SEMANTICS:
-        refreshed, frontiers = refresh_frontier_regions(
-            frame, working_state, timings=timings, frontier_cache=frontier_cache,
-        )
-        local_points = frontier_observation_points(frame, frontiers.boundary_cells)
-        unchecked_points = unobserved_observation_points(
-            local_points, frame, refreshed.observed_views + refreshed.pending_observation_views,
-        )
-        # 没有移动目标时，仍可原地观察新边界；已检查和待分析的覆盖不会重复采集。
-        if frontiers.candidates or unchecked_points:
-            return continue_scanning(frame, reset_scan_after_move(refreshed),
-                timings=timings, frontier_cache=frontier_cache,
-            )
-
-        return wait_for_semantics_or_finish(refreshed)
-    if working_state.phase is SearchPhase.BACKTRACKING:
-        return continue_backtracking(frame, working_state,
-            timings=timings, frontier_cache=frontier_cache,
-        )
-    return continue_scanning(frame, working_state,
-        timings=timings, frontier_cache=frontier_cache,
-    )
+    if state.phase is SearchPhase.BACKTRACKING:
+        return continue_backtracking(cycle, state)
+    # 等待中的新边界与普通扫描共用一次前沿刷新和覆盖判断。
+    return continue_scanning(cycle, state)
 
 
 def receive_perception(
@@ -134,7 +89,9 @@ def target_handling_active(state: SearchState) -> bool:
     )
 
 
-def apply_execution_result(decision: NavigationResult, execution: ActionExecutionResult):
+def apply_execution_result(
+    decision: NavigationResult, execution: ActionExecutionResult,
+) -> Optional[NavigationResult]:
     """解释同步执行反馈。不能恢复的动作返回 None，由运行层传播原始异常。"""
     if execution.outcome is ActionOutcome.SUCCEEDED:
         return decision
@@ -147,12 +104,6 @@ def apply_execution_result(decision: NavigationResult, execution: ActionExecutio
             "checked_path_length_m": execution.total_path_length_m,
         }))
     return recovered
-
-
-def invalid_result(state: Optional[SearchState], reason: str) -> NavigationResult:
-    """构造非法输入结果，并把状态置为 FAILED。"""
-    failed_state = replace(state or SearchState(), phase=SearchPhase.FAILED)
-    return result(NavigationStatus.INVALID_INPUT, failed_state, "input", reason)
 
 
 def validation_error(
