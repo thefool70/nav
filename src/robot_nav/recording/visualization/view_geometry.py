@@ -5,8 +5,8 @@ from __future__ import annotations
 import math
 from typing import Optional, Tuple
 
-from robot_nav.interfaces.geometry import world_point_to_robot
-from robot_nav.interfaces.types import NavigationFrame, Pose2D, RelativePoseCommand
+from robot_nav.interfaces.geometry import WorldPoint, robot_point_to_world, world_point_to_robot
+from robot_nav.interfaces.types import NavigationFrame, Pose2D
 
 HISTORY_DASH_LENGTH_M = 0.12
 HISTORY_DASH_GAP_M = 0.08
@@ -15,60 +15,28 @@ ROBOT_REAR_M = 0.20
 ROBOT_HALF_WIDTH_M = 0.22
 
 
-def robot_triangle_world(
-    pose: Pose2D,
-) -> Tuple[Tuple[float, float], ...]:
+def robot_triangle_world(pose: Pose2D) -> Tuple[WorldPoint, ...]:
     """返回指向机器人前方的闭合三角形世界坐标。"""
-    cosine = math.cos(pose.yaw_rad)
-    sine = math.sin(pose.yaw_rad)
     local_points = (
         (ROBOT_FRONT_M, 0.0),
         (-ROBOT_REAR_M, ROBOT_HALF_WIDTH_M),
         (-ROBOT_REAR_M, -ROBOT_HALF_WIDTH_M),
         (ROBOT_FRONT_M, 0.0),
     )
-    return tuple(
-        (
-            pose.x_m + forward_m * cosine - left_m * sine,
-            pose.y_m + forward_m * sine + left_m * cosine,
-        )
-        for forward_m, left_m in local_points
-    )
+    return tuple(robot_point_to_world(point, pose) for point in local_points)
 
 
-def world_to_view_point(
-    world_xy: Tuple[float, float],
-) -> Tuple[float, float]:
-    """翻转世界 Y 轴，使 Rerun 的二维画布按数学坐标显示 Y 向上。"""
+def world_to_view_xy(world_xy: WorldPoint) -> Tuple[float, float]:
+    """点与向量都只翻转 Y 轴，使 Rerun 二维画布按数学坐标显示 Y 向上。"""
     return (world_xy[0], -world_xy[1])
-
-
-def world_to_view_vector(
-    world_vector: Tuple[float, float],
-) -> Tuple[float, float]:
-    """把世界系向量转换到 Y 向上的 Rerun 二维显示坐标。"""
-    return (world_vector[0], -world_vector[1])
 
 
 def world_yaw_to_view_vector(
     yaw_rad: float,
     length_m: float,
 ) -> Tuple[float, float]:
-    return world_to_view_vector(
+    return world_to_view_xy(
         (math.cos(yaw_rad) * length_m, math.sin(yaw_rad) * length_m)
-    )
-
-
-def command_world_vector(
-    command: RelativePoseCommand,
-    pose: Pose2D,
-) -> Tuple[float, float]:
-    """把机器人系前/左平移转换为世界系向量。"""
-    cosine = math.cos(pose.yaw_rad)
-    sine = math.sin(pose.yaw_rad)
-    return (
-        command.forward_m * cosine - command.left_m * sine,
-        command.forward_m * sine + command.left_m * cosine,
     )
 
 
@@ -97,10 +65,7 @@ def world_yaw_to_map_vector(
     obstacle_map = frame.obstacle_map
     relative_yaw = yaw_rad - obstacle_map.origin.yaw_rad
     length_cells = length_m / obstacle_map.resolution_m
-    return (
-        math.cos(relative_yaw) * length_cells,
-        -math.sin(relative_yaw) * length_cells,
-    )
+    return world_to_view_xy((math.cos(relative_yaw) * length_cells, math.sin(relative_yaw) * length_cells))
 
 
 def point_along_heading(

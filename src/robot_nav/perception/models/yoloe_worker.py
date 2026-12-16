@@ -8,7 +8,6 @@ import faulthandler
 import json
 from pathlib import Path
 import sys
-import time
 import traceback
 
 
@@ -21,13 +20,11 @@ def main() -> int:
         rgb_bytes = sys.stdin.buffer.read(request["rgb_length"]) if "rgb_length" in request else None
         if rgb_bytes is not None and len(rgb_bytes) != request["rgb_length"]:
             raise EOFError("视频 RGB 管道提前结束")
-        started = time.monotonic()
 
         def progress(stage):
             if not request.get("initialize"):
                 return
-            event = {"event": "progress", "stage": stage, "elapsed_s": time.monotonic() - started}
-            _send(event)
+            _send({"event": "progress", "stage": stage})
             print(f"YOLOE: {stage}", file=sys.stderr, flush=True)
 
         # 长时间未返回时保留 Python 栈，以区分加载、图像编码和掩码推理。
@@ -35,24 +32,22 @@ def main() -> int:
         try:
             # 第三方模型常向 stdout 打印；重定向后，stdout 才能保持逐行 JSON 协议。
             with redirect_stdout(sys.stderr):
-                progress("importing")
-                import numpy as np
                 if model is None:
-                    model = _load_model(request, progress)
+                    progress("importing")
+                    from robot_nav.perception.models.yoloe import YoloEDetector
+
+                    model = YoloEDetector(
+                        class_texts=tuple(request["class_texts"]),
+                        model_path=Path(request["yolo_model"]),
+                        device=request["device"],
+                        confidence_threshold=request["confidence_threshold"],
+                        on_stage=progress,
+                    )
                     progress("ready")
                 if request.get("initialize"):
-                    _send({"event": "result", "result": {"ready": True, "selection": model.selection}})
-                    continue
-                rgb = np.frombuffer(rgb_bytes, dtype=np.uint8).reshape(
-                    request["height_px"], request["width_px"], 3)
-                observations = model.detect_boxes(rgb)
-                result = {"observations": [{
-                    "bbox_norm": item.bbox_norm, "confidence": item.confidence,
-                    "class_text": item.class_text,
-                    "mask_bits": (base64.b64encode(np.packbits(item.target_mask).tobytes()).decode("ascii")
-                                  if item.target_mask is not None else None),
-                } for item in observations]}
-                progress("finished")
+                    result = {"selection": model.selection}
+                else:
+                    result = _detect(model, request, rgb_bytes)
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
             result = {"error": str(exc) or type(exc).__name__}
@@ -62,13 +57,23 @@ def main() -> int:
     return 0
 
 
-def _load_model(request, progress):
-    from robot_nav.perception.models.yoloe import YoloEConfig, YoloEDetector
-    model_path = Path(request["yolo_model"]).resolve()
-    return YoloEDetector(YoloEConfig(
-        class_texts=tuple(request["class_texts"]), model_path=model_path,
-        device=request["device"], confidence_threshold=request["confidence_threshold"],
-    ), on_stage=progress)
+def _detect(model, request, rgb_bytes):
+    """仅将坐标、分数与位压缩掩码传回主进程，释放本帧的模型输出。"""
+    import numpy as np
+
+    from robot_nav.perception.snapshots import PackedImage
+
+    image = PackedImage(request["width_px"], request["height_px"], rgb_bytes)
+    observations = []
+    for item in model.detect_boxes(image.rgb_array()):
+        mask_bits = None
+        if item.target_mask is not None:
+            mask_bits = base64.b64encode(np.packbits(item.target_mask)).decode("ascii")
+        observations.append({
+            "bbox_norm": item.bbox_norm, "confidence": item.confidence,
+            "class_text": item.class_text, "mask_bits": mask_bits,
+        })
+    return {"observations": observations}
 
 
 def _send(message):

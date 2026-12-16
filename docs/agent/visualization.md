@@ -83,6 +83,8 @@ Habitat 示例 `apartment_1.glb` 缺少 `.scn` 或 `info_semantic.json` 的警�
 相距不足 0.45 m 的任务聚合。优先显示焦点和活动任务，普通结束任务只保留最近三个位置。
 在 `observations/index` 找全部 J 和原图链接。`observations/focus` 自动选图，独立于 Viewer Selection。
 World history 的 V1 点沿拍摄方向前移 0.30 m，箭头起点才是拍摄位置。
+扫描与视频的箭头均指向相机水平视场中心。检测命中但未产生线索，或排队线索被
+`scene_objects_rejected` 排除时，标记为蓝色 `checked`。原始检测结果仍保留在 J 记录中。
 
 `observation_card.py` 生成预览卡。节点只附加 `Image.buffer / Image.format`，
 避免整张图铺在 World。点实例悬浮只显示部分字段，可双击选中整个实体查看卡片。

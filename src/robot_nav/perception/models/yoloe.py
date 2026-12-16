@@ -4,43 +4,27 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
 from pathlib import Path
-from typing import (
-    Any,
-    Optional,
-    Tuple,
-)
+from typing import Any, Optional, Tuple
 
 import numpy as np
 
+from robot_nav.interfaces.types import TargetObservation
 from robot_nav.perception.models.yoloe_targets import text_prompts
 
-from robot_nav.interfaces.types import TargetObservation
 
-
-DEFAULT_YOLOE_MODEL_PATH = Path("data/models/yoloe/yoloe-26s-seg.pt")
-
-
-@dataclass(frozen=True)
-class YoloEConfig:
-    """文本在启动时编码一次，每帧复用固定类别和推理参数。"""
-
-    class_texts: Tuple[str, ...]
-    model_path: Path = DEFAULT_YOLOE_MODEL_PATH
-    device: str = "cuda"
-    confidence_threshold: float = 0.70
-    image_size: int = 640
-    max_detections: int = 10
+IMAGE_SIZE = 640
+MAX_DETECTIONS = 10
 
 
 class YoloEDetector:
     """提示词用于推理，输出类别保留物体目标或场景预设中的名称。"""
 
-    def __init__(self, config: YoloEConfig, on_stage=None) -> None:
-        on_stage = on_stage or (lambda stage: None)
-        prompts = text_prompts(config.class_texts)
-        model_path = Path(config.model_path).resolve()
+    def __init__(
+        self, *, class_texts: Tuple[str, ...], model_path: Path, device: str,
+        confidence_threshold: float, on_stage,
+    ) -> None:
+        prompts = text_prompts(class_texts)
         if not model_path.is_file():
             raise RuntimeError(f"缺少 YOLOE 文本模型文件：{model_path}")
         on_stage("importing_yolo")
@@ -55,34 +39,34 @@ class YoloEDetector:
         self._model = YOLOE(str(model_path), verbose=False)
         if hasattr(self._model.model.model[-1], "lrpc"):
             raise ValueError(f"当前检测使用文本提示，请配置非 PF 权重：{model_path}")
-        self._config = config
+        self._device = device
+        self._confidence_threshold = confidence_threshold
         on_stage("encoding_class_text")
         self._model.set_classes(list(prompts))
-        self._classes = dict(enumerate(config.class_texts))
+        self._classes = class_texts
         self.selection = {
             "mode": "text",
             "model_path": str(model_path),
             "reason": "本轮目标使用固定文本提示词，未收录目标保留原文",
             "class_mapping": [
                 {"target": target, "text_prompt": prompt}
-                for target, prompt in zip(config.class_texts, prompts)
+                for target, prompt in zip(class_texts, prompts)
             ],
         }
         on_stage("warming_up")
-        self.detect_boxes(np.zeros((config.image_size, config.image_size, 3), dtype=np.uint8))
+        self.detect_boxes(np.zeros((IMAGE_SIZE, IMAGE_SIZE, 3), dtype=np.uint8))
 
-    def detect_boxes(self, rgb) -> Tuple[TargetObservation, ...]:
-        """按置信度返回框与原始 RGB 尺寸掩码；未检出返回空列表。"""
-        rgb = _as_rgb_array(rgb)
+    def detect_boxes(self, rgb: np.ndarray) -> Tuple[TargetObservation, ...]:
+        """输入 H×W×3 的 RGB 图像，按置信度降序返回原图上的框和掩码。"""
         # Ultralytics 的 numpy 输入约定为 OpenCV BGR。
         bgr = np.ascontiguousarray(rgb[:, :, ::-1])
         results = self._model.predict(
             source=bgr,
-            conf=self._config.confidence_threshold,
-            imgsz=self._config.image_size,
-            max_det=self._config.max_detections,
-            device=self._config.device,
-            half=self._config.device.startswith("cuda") or self._config.device.isdigit(),
+            conf=self._confidence_threshold,
+            imgsz=IMAGE_SIZE,
+            max_det=MAX_DETECTIONS,
+            device=self._device,
+            half=self._device.startswith("cuda") or self._device.isdigit(),
             retina_masks=True,
             verbose=False,
         )
@@ -103,19 +87,19 @@ class YoloEDetector:
             raise ValueError("YOLOE 掩码与原始 RGB 尺寸或检测框数量不一致")
         observations = []
         for index in np.argsort(-confidences):
-            class_id = int(classes[int(index)])
-            if class_id not in self._classes:
+            class_id = int(classes[index])
+            if not 0 <= class_id < len(self._classes):
                 continue
-            bbox_norm = _normalized_box(normalized_boxes[int(index)])
-            confidence = float(confidences[int(index)])
+            bbox_norm = _normalized_box(normalized_boxes[index])
+            confidence = float(confidences[index])
             if bbox_norm is None or not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
                 continue
             observations.append(TargetObservation(
                 bbox_norm=bbox_norm,
-                confidence=confidence, target_mask=masks[int(index)] if masks is not None else None,
+                confidence=confidence, target_mask=masks[index] if masks is not None else None,
                 class_text=self._classes[class_id],
             ))
-            if len(observations) >= self._config.max_detections:
+            if len(observations) >= MAX_DETECTIONS:
                 break
         return tuple(observations)
 
@@ -135,19 +119,3 @@ def _normalized_box(values: Any) -> Optional[Tuple[float, float, float, float]]:
     if x_min >= x_max or y_min >= y_max:
         return None
     return (x_min, y_min, x_max, y_max)
-
-
-def _as_rgb_array(rgb: Any) -> np.ndarray:
-    if rgb is None:
-        raise ValueError("当前帧没有 RGB 图像")
-    image = np.asarray(rgb)
-    if image.ndim != 3 or image.shape[2] < 3:
-        raise ValueError("RGB 图像必须是 H×W×3 数组")
-    return np.ascontiguousarray(image[:, :, :3], dtype=np.uint8)
-
-
-__all__ = [
-    "YoloEDetector",
-    "DEFAULT_YOLOE_MODEL_PATH",
-    "YoloEConfig",
-]

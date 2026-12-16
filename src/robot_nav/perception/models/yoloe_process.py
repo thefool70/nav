@@ -2,58 +2,103 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-import sys
+import base64
 import json
 import os
-from pathlib import Path
-from queue import Empty, Queue
 import subprocess
+import tempfile
 import threading
 import time
+from dataclasses import dataclass
+from pathlib import Path
+from queue import Empty, Queue
+from typing import Tuple
+
+import numpy as np
+
+from robot_nav.interfaces.types import TargetObservation
+from robot_nav.perception.snapshots import PackedImage
 
 
 @dataclass(frozen=True)
 class ObjectModelConfig:
     """YOLOE 的运行环境与视频采样频率；扫描图另外按需检测一次。"""
 
-    python_executable: str = sys.executable
-    class_text: str = ""
-    device: str = "cuda"
-    yolo_model: Path = Path("data/models/yoloe/yoloe-26s-seg.pt")
-    timeout_s: float = 120.0
-    frequency_hz: float = 10.0
+    python_executable: str
+    class_text: str
+    device: str
+    yolo_model: Path
+    timeout_s: float
+    frequency_hz: float
 
 
 class ObjectModelProcess:
     """持有一个 YOLOE 进程，扫描和视频请求通过互斥锁串行执行。"""
 
-    def __init__(self, python: str, directory: Path, timeout_s: float):
-        self.python = python
-        self.directory = directory
-        self.timeout_s = timeout_s
+    def __init__(self, config: ObjectModelConfig, classes: Tuple[str, ...], confidence: float):
+        root = Path("data/run_logs")
+        root.mkdir(parents=True, exist_ok=True)
+        directory = Path(tempfile.mkdtemp(prefix="semantic-", dir=root)).resolve()
+        self.log_path = directory / "models/yoloe.log"
+        self._config = config
+        # 进程意外退出后，下次请求可以用同一组参数重新装载模型。
+        self._model_params = {
+            "class_texts": classes, "yolo_model": str(config.yolo_model.resolve()),
+            "device": config.device, "confidence_threshold": confidence,
+        }
         self._process = None
-        self._messages = Queue()
+        self._messages = None
         self._request_lock = threading.Lock()
         self._process_lock = threading.Lock()
         self._closed = threading.Event()
 
-    def request(self, payload, on_progress=lambda *_: None, *, rgb_bytes=None):
+    def initialize(self):
+        """创建设备之前加载并预热 YOLOE，返回本轮使用的类别与提示词。"""
+        result = self._request({"initialize": True})
+        if result.get("error"):
+            raise RuntimeError(result["error"])
+        return result["selection"]
+
+    def detect(self, image: PackedImage) -> Tuple[TargetObservation, ...]:
+        """返回按置信度降序排列的实例，掩码与原图对齐。"""
+        result = self._request(
+            {"width_px": image.width_px, "height_px": image.height_px},
+            rgb_bytes=image.rgb_bytes,
+        )
+        if result.get("error"):
+            if self._closed.is_set():
+                return ()
+            raise RuntimeError(f"YOLOE 检测失败：{result['error']}")
+        return tuple(TargetObservation(
+            bbox_norm=tuple(item["bbox_norm"]),
+            class_text=item["class_text"],
+            confidence=item["confidence"],
+            target_mask=_decode_mask(item["mask_bits"], image),
+        ) for item in result["observations"])
+
+    def close(self):
+        self._closed.set()
+        self._stop()
+
+    def _request(self, payload, *, rgb_bytes=None):
         """串行请求模型；RGB 和掩码走管道，磁盘仅保留模型错误日志。"""
         started = time.monotonic()
         stage = "starting"
 
-        def failed(reason):
-            result = {"error": reason}
-            on_progress("yoloe", f"failed: {reason}", time.monotonic() - started)
-            return result
+        def report(stage, elapsed):
+            if payload.get("initialize"):
+                print(f"YOLOE 初始化：{stage} ({elapsed:.1f}s)", flush=True)
 
-        if not self._request_lock.acquire(timeout=self.timeout_s):
-            return failed(f"等待 YOLOE 上一帧超时")
+        def failed(reason):
+            report(f"failed: {reason}", time.monotonic() - started)
+            return {"error": reason}
+
+        if not self._request_lock.acquire(timeout=self._config.timeout_s):
+            return failed("等待 YOLOE 上一帧超时")
         try:
             if self._closed.is_set():
-                return failed(f"YOLOE 进程已关闭")
-            request = dict(payload)
+                return failed("YOLOE 进程已关闭")
+            request = {**self._model_params, **payload}
             if rgb_bytes is not None:
                 request["rgb_length"] = len(rgb_bytes)
             process, messages = self._ensure_started()
@@ -64,14 +109,14 @@ class ObjectModelProcess:
             last_report = 0.0
             while not self._closed.is_set():
                 elapsed = time.monotonic() - started
-                if elapsed >= self.timeout_s:
+                if elapsed >= self._config.timeout_s:
                     self._stop()
                     return failed(f"YOLOE 在 {stage} 超时（{elapsed:.1f}s）")
                 try:
                     message = messages.get(timeout=0.2)
                 except Empty:
                     if elapsed - last_report >= 5.0:
-                        on_progress("yoloe", stage, elapsed)
+                        report(stage, elapsed)
                         last_report = elapsed
                     continue
                 if message is None:
@@ -83,18 +128,14 @@ class ObjectModelProcess:
                         return failed(message["result"]["error"])
                     return message["result"]
                 stage = message["stage"]
-                on_progress("yoloe", stage, elapsed)
+                report(stage, elapsed)
                 last_report = elapsed
-            return failed(f"YOLOE 进程已关闭")
+            return failed("YOLOE 进程已关闭")
         except (OSError, ValueError, RuntimeError) as exc:
             self._stop()
             return failed(f"YOLOE 启动或通信失败：{exc}")
         finally:
             self._request_lock.release()
-
-    def close(self):
-        self._closed.set()
-        self._stop()
 
     def _ensure_started(self):
         with self._process_lock:
@@ -108,16 +149,16 @@ class ObjectModelProcess:
             return self._process, self._messages
         if self._process is not None:
             self._process.stdin.close()
-        self.directory.mkdir(parents=True, exist_ok=True)
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
         environment = os.environ.copy()
         for name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONHOME"):
             environment.pop(name, None)
         environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[3])
         messages = Queue()
         self._messages = messages
-        with (self.directory / "yoloe.log").open("a") as log:
+        with self.log_path.open("a") as log:
             self._process = subprocess.Popen(
-                [self.python, "-u", "-m", "robot_nav.perception.models.yoloe_worker"],
+                [self._config.python_executable, "-u", "-m", "robot_nav.perception.models.yoloe_worker"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                 env=environment,
             )
@@ -148,6 +189,20 @@ class ObjectModelProcess:
             process.stdin.close()
         except OSError:
             pass
+
+
+def _decode_mask(encoded, image: PackedImage):
+    """按原图像素数去除位压缩的末尾填充，并保留只读掩码。"""
+    if encoded is None:
+        return None
+    pixels = image.width_px * image.height_px
+    bits = base64.b64decode(encoded, validate=True)
+    if len(bits) != (pixels + 7) // 8:
+        raise ValueError("YOLOE 掩码长度与原始图像尺寸不一致")
+    unpacked = np.unpackbits(np.frombuffer(bits, dtype=np.uint8), count=pixels)
+    mask = unpacked.reshape(image.height_px, image.width_px).astype(bool)
+    mask.flags.writeable = False
+    return mask
 
 
 def _read_messages(stream, messages):

@@ -21,14 +21,13 @@ from robot_nav.interfaces.geometry import (
     WorldPoint,
     action_command,
     grid_cell_center_to_world,
+    robot_point_to_world,
     world_to_nearest_grid_cell,
 )
 from robot_nav.interfaces.types import (
-    DepthImage,
     NavigationFrame,
     NavigationResult,
     ObstacleMap,
-    RgbImage,
     SearchDirectionState,
     TargetObservation,
 )
@@ -39,25 +38,21 @@ from robot_nav.recording.visualization.panels import (
     frontier_table_text,
     load_panel_font,
     motion_status_text,
-    print_font_notice_once,
     render_status_image,
     render_vlm_interaction_card,
     status_lines,
-    vlm_card_text,
 )
+from robot_nav.recording.visualization.perception_trace import PerceptionTrace, job_path, request_path
 from robot_nav.recording.visualization.semantic_world import SemanticWorldNodes
 from robot_nav.recording.visualization.view_geometry import (
-    command_world_vector,
     dashed_line_segments,
     point_along_heading,
     robot_triangle_world,
     world_to_map_pixel,
-    world_to_view_point,
-    world_to_view_vector,
+    world_to_view_xy,
     world_yaw_to_map_vector,
     world_yaw_to_view_vector,
 )
-from robot_nav.recording.visualization.perception_trace import PerceptionTrace, job_path, request_path
 
 
 UNKNOWN_RGB = (90, 90, 90)
@@ -93,8 +88,6 @@ SCAN_HEADING_LENGTH_M = 1.2
 ROBOT_LINE_RADIUS_M = 0.035
 WORLD_FOLLOW_HALF_EXTENT_M = 6.0
 OCCUPANCY_THRESHOLD = 0.5
-
-
 RERUN_SERVER_MEMORY_LIMIT = "25%"
 
 
@@ -120,7 +113,7 @@ class RerunVisualizer:
         self._target_text = target_text
         self._log_lock = threading.RLock()
         self._sample_index = 0
-        self._trajectory_xy: List[Tuple[float, float]] = []
+        self._trajectory_xy: List[WorldPoint] = []
         self._frontier_markers: Tuple[FrontierMarker, ...] = ()
         self._current_frontiers: Tuple[Mapping[str, Any], ...] = ()
         self._selected_frontier_id: Optional[str] = None
@@ -136,7 +129,7 @@ class RerunVisualizer:
         self._object_progress = None
         self._panel_font = load_panel_font()
         if self._panel_font is None:
-            print_font_notice_once()
+            print("提示：Pillow 或 CJK 字体不可用，面板回退为 ASCII 文本")
         if viewer not in ("web", "native", "record"):
             raise ValueError(f"未知 Rerun 输出模式：{viewer}")
 
@@ -194,12 +187,29 @@ class RerunVisualizer:
     ) -> None:
         """记录算法决策帧及其观测、命令和状态。"""
         with self._log_lock:
-            self._log_cycle(frame, result)
+            self._begin_frame(frame)
+            self._last_result = result
+            self._object_progress = None
+            self._world_nodes.record_cycle(result)
+            for job_id in self._trace.record_cycle(result, self._sample_index):
+                self._log_detection_job(job_id)
+            self._update_frontier_markers(frame.obstacle_map, result)
+            self._log_sensor_frame(frame)
+            self._log_command(frame, result)
+            self._log_scan_plan(frame, result)
+            self._log_current_frontiers(result)
+            self._log_history(result)
+            self._log_motion_status(frame, result)
+            self._log_status(frame, result)
+            self._log_perception_overview()
 
     def log_motion_frame(self, frame: NavigationFrame) -> None:
         """记录 Adapter 执行动作后的传感器帧，不推进算法状态。"""
         with self._log_lock:
-            self._log_motion_frame(frame)
+            self._begin_frame(frame)
+            self._log_sensor_frame(frame)
+            if self._last_result is not None:
+                self._log_motion_status(frame, self._last_result)
 
     def log_chassis_status(self, source: str, payload: Mapping[str, Any]) -> None:
         """显示 Hermes 健康、任务和事件原始反馈，不据此改变导航判断。"""
@@ -222,19 +232,24 @@ class RerunVisualizer:
 
     def log_motion_plan(
         self,
-        target_world_xy: Optional[Tuple[float, float]],
-        remaining_path_world_xy: Tuple[Tuple[float, float], ...],
+        target_world_xy: Optional[WorldPoint],
+        remaining_path_world_xy: Tuple[WorldPoint, ...],
     ) -> None:
         """显示 Adapter 实际采用的目标与规划路径。"""
         with self._log_lock:
             if self._sample_index == 0:
                 self._begin_sample()
             else:
-                self._set_frame_time(self._sample_index)
-            self._log_motion_plan(
-                target_world_xy,
-                remaining_path_world_xy,
-            )
+                self._set_frame_time()
+            if target_world_xy is None:
+                self._motion_plan = None
+                self._log("world/motion_plan", self._rr.Clear(recursive=True))
+                self._log("map/occupancy/motion_plan", self._rr.Clear(recursive=True))
+                return
+            self._motion_plan = (target_world_xy, remaining_path_world_xy)
+            self._log_motion_plan_world(*self._motion_plan)
+            if self._last_frame is not None:
+                self._log_motion_plan_on_map(self._last_frame, *self._motion_plan)
 
     def log_vlm_interaction(
         self,
@@ -242,7 +257,22 @@ class RerunVisualizer:
     ) -> None:
         """完整卡片按真实到达时刻记录，简表和归档通过请求编号关联。"""
         with self._log_lock:
-            self._log_vlm_interaction(interaction)
+            self._begin_sample()
+            self._trace.record_interaction(interaction, self._sample_index)
+            path = request_path(interaction.interaction_id)
+            if interaction.parsed_result is None:
+                self._log(path + "/input", self._rr.Image(interaction.image.rgb_array()))
+            text, image = render_vlm_interaction_card(self._panel_font, interaction)
+            if image is None:
+                card = self._rr.TextDocument(ascii_only(text), media_type="text/plain")
+            else:
+                card = self._rr.Image(image)
+            self._log("model/interaction", card)
+            self._log(path, card)
+            self._log(path + "/text", self._rr.TextDocument(text, media_type="text/plain"))
+            self._log_perception_overview()
+            if interaction.parsed_result is not None and self._last_frame is not None and self._last_result is not None:
+                self._log_motion_status(self._last_frame, self._last_result)
 
     def log_semantic_queue_event(self, event: Mapping[str, Any]) -> None:
         """按真实到达时间记录检测任务、定位结果与停靠后的各方向画面。"""
@@ -250,36 +280,35 @@ class RerunVisualizer:
             self._begin_sample()
             job_ids = self._trace.record_queue_event(event, self._sample_index)
             self._world_nodes.record_queue_event(event)
-            if event["event"] == "object_localized":
-                self._log_yoloe_result(event["observation_frame"], event["observation"])
-            if event["event"] == "scene_view":
-                image = event["image"]
-                rgb = np.frombuffer(image.rgb_bytes, dtype=np.uint8).reshape(
-                    image.height_px, image.width_px, 3)
-                self._log(f"model/scene/views/V{event['view_id']}", self._rr.Image(rgb))
-            if event["event"] in ("object_localization_started", "object_localized"):
-                self._object_progress = {key: value for key, value in event.items()
-                                         if key not in ("observation_frame", "observation")}
+            name = event["event"]
+            if name == "scene_view":
+                self._log(f"model/scene/views/V{event['view_id']}", self._rr.Image(event["image"].rgb_array()))
+            elif name in ("object_localization_started", "object_localized"):
+                if name == "object_localized":
+                    self._log_yoloe_result(event["observation_frame"], event["observation"])
+                self._object_progress = {
+                    key: value for key, value in event.items()
+                    if key not in ("observation_frame", "observation")
+                }
                 self._log_object_progress()
-            for key in job_ids:
-                self._log_detection_job(key)
+            for job_id in job_ids:
+                self._log_detection_job(job_id)
             self._log_perception_overview()
 
-    def _log(
-        self,
-        entity_path: str,
-        entity: Any,
-        *extra: Any,
-        static: bool = False,
-    ) -> None:
+    def _log(self, entity_path: str, entity: Any, *extra: Any) -> None:
         """同一份可视化数据写入文件和实时流，不依赖 Viewer 是否保留旧帧。"""
         for recording in self._recordings:
-            self._rr.log(entity_path, entity, *extra, static=static, recording=recording)
+            self._rr.log(entity_path, entity, *extra, recording=recording)
 
-    def _set_frame_time(self, sample_index: int) -> None:
+    def _begin_sample(self) -> None:
+        """决策、运动与模型事件共享递增时间轴，迟到结果不能写回旧帧。"""
+        self._sample_index += 1
+        self._set_frame_time()
+
+    def _set_frame_time(self) -> None:
         """每个回调线程都为两个记录流设置相同的 frame 时间。"""
         for recording in self._recordings:
-            self._rr.set_time_sequence("frame", sample_index, recording=recording)
+            self._rr.set_time_sequence("frame", self._sample_index, recording=recording)
 
     def _begin_frame(self, frame: NavigationFrame) -> None:
         """切换坐标系时清除旧叠加，原点或尺寸变化时重投影仍有效的指令与路径。"""
@@ -304,57 +333,27 @@ class RerunVisualizer:
             if self._motion_plan is not None:
                 self._log_motion_plan_on_map(frame, *self._motion_plan)
 
-    def _log_cycle(
-        self,
-        frame: NavigationFrame,
-        result: NavigationResult,
-    ) -> None:
-        self._begin_frame(frame)
-        self._last_result = result
-        self._object_progress = None
-        self._world_nodes.record_cycle(result)
-        self._trace.record_cycle(result, self._sample_index)
-        for item in result.debug.details.get("semantic_received_jobs", ()):
-            self._log_detection_job(item["job_id"])
-        self._update_frontier_markers(frame.obstacle_map, result)
-        self._log_rgb(frame)
-        self._log_depth(frame)
+    def _log_sensor_frame(self, frame: NavigationFrame) -> None:
+        """决策帧和运动帧共用实时画面。检测框与掩码留在对应的历史图像上。"""
+        rgb, depth = frame.rgb, frame.depth
+        if rgb is None or len(rgb) == 0 or len(rgb[0]) == 0:
+            self._log("camera/rgb", self._rr.Clear(recursive=True))
+        else:
+            self._log("camera/rgb", self._rr.Image(np.asarray(rgb, dtype=np.uint8)))
+        if depth is None or len(depth) == 0 or len(depth[0]) == 0:
+            self._clear("camera/depth")
+        else:
+            # 米制深度中的 None 转换为浮点 NaN。
+            self._log("camera/depth", self._rr.DepthImage(np.asarray(depth, dtype=np.float32), meter=1.0))
         self._log_occupancy_map(frame)
         self._log_robot_pose(frame)
-        self._log_command(frame, result)
-        self._log_scan_plan(frame, result)
-        self._log_current_frontiers(result)
-        self._log_history(result)
-        self._log_motion_status(frame, result)
-        self._log_status(frame, result)
-        self._log_perception_overview()
 
-
-    def _log_motion_frame(self, frame: NavigationFrame) -> None:
-        self._begin_frame(frame)
-        self._log_rgb(frame)
-        self._log_depth(frame)
-        self._log_occupancy_map(frame)
-        self._log_robot_pose(frame)
-        if self._last_result is not None:
-            self._log_motion_status(frame, self._last_result)
-
-    def _log_motion_plan(
+    def _log_motion_plan_world(
         self,
-        target_world_xy: Optional[Tuple[float, float]],
-        remaining_path_world_xy: Tuple[Tuple[float, float], ...],
+        target_world_xy: WorldPoint,
+        remaining_path_world_xy: Tuple[WorldPoint, ...],
     ) -> None:
-        if target_world_xy is None:
-            self._motion_plan = None
-            self._log("world/motion_plan", self._rr.Clear(recursive=True))
-            self._log(
-                "map/occupancy/motion_plan",
-                self._rr.Clear(recursive=True),
-            )
-            return
-
-        self._motion_plan = (target_world_xy, remaining_path_world_xy)
-        target_view = world_to_view_point(target_world_xy)
+        target_view = world_to_view_xy(target_world_xy)
         self._log(
             "world/motion_plan/target",
             self._rr.Points2D(
@@ -367,19 +366,13 @@ class RerunVisualizer:
             self._log(
                 "world/motion_plan/path",
                 self._rr.LineStrips2D(
-                    [[
-                        world_to_view_point(point)
-                        for point in remaining_path_world_xy
-                    ]],
+                    [[world_to_view_xy(point) for point in remaining_path_world_xy]],
                     colors=[MOTION_PATH_RGB],
                     radii=0.035,
                 ),
             )
         else:
             self._clear("world/motion_plan/path")
-
-        if self._last_frame is not None:
-            self._log_motion_plan_on_map(self._last_frame, *self._motion_plan)
 
     def _log_motion_plan_on_map(
         self, frame: NavigationFrame, target_world_xy: WorldPoint,
@@ -399,16 +392,9 @@ class RerunVisualizer:
                 ),
             )
 
-        path_pixels = tuple(
-            pixel
-            for point in remaining_path_world_xy
-            for pixel in [world_to_map_pixel(point, frame)]
-            if pixel is not None
-        )
-        if (
-            len(path_pixels) >= 2
-            and len(path_pixels) == len(remaining_path_world_xy)
-        ):
+        # 路径有点越界时整条隐藏，避免把断开的两段直接相连。
+        path_pixels = tuple(world_to_map_pixel(point, frame) for point in remaining_path_world_xy)
+        if len(path_pixels) >= 2 and None not in path_pixels:
             self._log(
                 "map/occupancy/motion_plan/path",
                 self._rr.LineStrips2D(
@@ -420,36 +406,6 @@ class RerunVisualizer:
             )
         else:
             self._clear("map/occupancy/motion_plan/path")
-
-    def _log_vlm_interaction(
-        self,
-        interaction: VlmInteraction,
-    ) -> None:
-        self._begin_sample()
-        self._trace.record_interaction(interaction, self._sample_index)
-        if interaction.phase == "request":
-            image = interaction.image
-            rgb = np.frombuffer(image.rgb_bytes, dtype=np.uint8).reshape(image.height_px, image.width_px, 3)
-            self._log(request_path(interaction.interaction_id) + "/input", self._rr.Image(rgb))
-        self._log_vlm_card(interaction, "model/interaction", request_path(interaction.interaction_id))
-        self._log(request_path(interaction.interaction_id) + "/text", self._rr.TextDocument(
-            vlm_card_text(interaction), media_type="text/plain",
-        ))
-        self._log_perception_overview()
-        if interaction.phase == "response":
-            if self._last_frame is not None and self._last_result is not None:
-                self._log_motion_status(self._last_frame, self._last_result)
-
-    def _log_vlm_card(self, interaction: VlmInteraction, *paths: str) -> None:
-        """用本机 CJK 字体渲染单一卡片，避免 Rerun 中文字体问题。"""
-        if self._panel_font is None:
-            entity = self._rr.TextDocument(
-                ascii_only(vlm_card_text(interaction)), media_type="text/plain",
-            )
-        else:
-            entity = self._rr.Image(render_vlm_interaction_card(self._panel_font, interaction))
-        for path in paths:
-            self._log(path, entity)
 
     def _log_detection_job(self, job_id: int) -> None:
         self._log(job_path(job_id), self._rr.TextDocument(
@@ -468,24 +424,24 @@ class RerunVisualizer:
         phase = "localizing_object"
         method = event.get("target_source", "YOLOE")
         stage = "finished" if event["event"] == "object_localized" else "starting"
+        elapsed = event.get("duration_s", 0.0)
+        pose = event["robot_pose"]
         lines = [
             f"target: {self._target_text}",
             f"phase: {phase} | robot paused for perception",
-            f"clue: {event.get('clue_id', '-')}",
-            f"input: {event.get('source', '-')}",
+            f"clue: {event['clue_id']}",
+            f"input: {event['source']}",
             f"position source: {method} / {stage}",
-            f"elapsed: {event.get('duration_s', 0.0):.1f}s",
+            f"elapsed: {elapsed:.1f}s",
+            f"robot pose: ({pose['x_m']:.2f}, {pose['y_m']:.2f}) m",
         ]
-        pose = event.get("robot_pose")
-        if pose is not None:
-            lines.append(f"robot pose: ({pose['x_m']:.2f}, {pose['y_m']:.2f}) m")
         if event.get("localization_method") == "obstacle_assumption":
             lines.append("position basis: first obstacle on image ray (assumption)")
         text = "\n".join(lines)
         self._log("navigation/motion", self._rr.TextDocument(text))
         self._log("navigation/live", self._rr.TextDocument(
-            f"**{phase}** | {event.get('clue_id', '-')}\n\n"
-            f"{method}: {stage} / {event.get('duration_s', 0.0):.1f}s | robot paused",
+            f"**{phase}** | {event['clue_id']}\n\n"
+            f"{method}: {stage} / {elapsed:.1f}s | robot paused",
             media_type="text/markdown",
         ))
         self._log("navigation/status_text", self._rr.TextDocument(text))
@@ -493,18 +449,6 @@ class RerunVisualizer:
             self._log("navigation/status", self._rr.TextDocument(text))
         else:
             self._log("navigation/status", self._rr.Image(render_status_image(self._panel_font, lines)))
-
-    def _begin_sample(self) -> None:
-        """决策、运动与模型事件共享递增时间轴，迟到结果不能写回旧帧。"""
-        self._sample_index += 1
-        self._set_frame_time(self._sample_index)
-
-    def _log_rgb(self, frame: NavigationFrame) -> None:
-        """直播帧只显示实时 RGB。目标检测框与掩码跟随拍摄时的历史图像。"""
-        if frame.rgb is None or len(frame.rgb) == 0 or len(frame.rgb[0]) == 0:
-            self._log("camera/rgb", self._rr.Clear(recursive=True))
-            return
-        self._log("camera/rgb", self._rr.Image(_rgb_to_numpy(frame.rgb)))
 
     def _log_yoloe_result(self, frame: NavigationFrame, observation: TargetObservation) -> None:
         """定位事件携带拍摄时的原图和同一实例，保留最近成功的分割叠图。"""
@@ -515,7 +459,7 @@ class RerunVisualizer:
         if observation.target_mask is None:
             lines.append("mask: unavailable")
         else:
-            image = _rgb_to_numpy(frame.rgb)
+            image = np.asarray(frame.rgb, dtype=np.uint8)
             mask = np.asarray(observation.target_mask, dtype=bool)
             if mask.shape != image.shape[:2]:
                 lines.append(f"mask: size mismatch {mask.shape} vs RGB {image.shape[:2]}")
@@ -530,20 +474,6 @@ class RerunVisualizer:
                 ))
                 self._log("model/yoloe/latest_success", self._rr.Image(result_image))
         self._log("model/yoloe/status", self._rr.TextDocument("\n".join(lines), media_type="text/plain"))
-
-    def _log_depth(self, frame: NavigationFrame) -> None:
-        """记录米制深度图；None 像素转换为 NaN。"""
-        if (
-            frame.depth is None
-            or len(frame.depth) == 0
-            or len(frame.depth[0]) == 0
-        ):
-            self._clear("camera/depth")
-            return
-        self._log(
-            "camera/depth",
-            self._rr.DepthImage(_depth_to_numpy(frame.depth), meter=1.0),
-        )
 
     def _log_occupancy_map(self, frame: NavigationFrame) -> None:
         """世界视图和地图详情共用占用与净空底图，详情额外标出前沿轮廓。"""
@@ -602,7 +532,7 @@ class RerunVisualizer:
         """用朝向三角形在 world 和 map 中记录机器人实时位姿。"""
         world_position = (frame.pose.x_m, frame.pose.y_m)
         # 视图原点随位姿平移，轴向保持世界方向；同一变换也用于录制回放。
-        view_x, view_y = world_to_view_point(world_position)
+        view_x, view_y = world_to_view_xy(world_position)
         self._log("world/robot_view", self._rr.Transform3D(
             translation=[view_x, view_y, 0.0],
         ))
@@ -610,7 +540,7 @@ class RerunVisualizer:
         self._log(
             "world/robot",
             self._rr.LineStrips2D(
-                [[world_to_view_point(point) for point in triangle_world]],
+                [[world_to_view_xy(point) for point in triangle_world]],
                 colors=[ROBOT_RGB],
                 radii=ROBOT_LINE_RADIUS_M,
             ),
@@ -622,22 +552,17 @@ class RerunVisualizer:
             self._log(
                 "world/trajectory",
                 self._rr.LineStrips2D(
-                    [[world_to_view_point(point) for point in self._trajectory_xy]],
+                    [[world_to_view_xy(point) for point in self._trajectory_xy]],
                     colors=[TRAJECTORY_RGB],
                     radii=0.025,
                 ),
             )
-        self._log_robot_pose_on_map(frame)
+        self._log_robot_pose_on_map(frame, triangle_world)
 
-    def _log_robot_pose_on_map(self, frame: NavigationFrame) -> None:
+    def _log_robot_pose_on_map(self, frame: NavigationFrame, triangle_world: Tuple[WorldPoint, ...]) -> None:
         """把机器人朝向三角形换算到翻转后的地图图像坐标。"""
-        triangle = tuple(
-            pixel
-            for point in robot_triangle_world(frame.pose)
-            for pixel in [world_to_map_pixel(point, frame)]
-            if pixel is not None
-        )
-        if len(triangle) != 4:
+        triangle = tuple(world_to_map_pixel(point, frame) for point in triangle_world)
+        if None in triangle:
             self._log(
                 "map/occupancy/robot", self._rr.Clear(recursive=True)
             )
@@ -652,12 +577,8 @@ class RerunVisualizer:
                 ),
             )
 
-        trajectory = tuple(
-            pixel
-            for point in self._trajectory_xy
-            for pixel in [world_to_map_pixel(point, frame)]
-            if pixel is not None
-        )
+        pixels = (world_to_map_pixel(point, frame) for point in self._trajectory_xy)
+        trajectory = tuple(pixel for pixel in pixels if pixel is not None)
         if len(trajectory) < 2:
             self._clear("map/occupancy/trajectory")
             return
@@ -683,15 +604,15 @@ class RerunVisualizer:
             return
 
         origin = (frame.pose.x_m, frame.pose.y_m)
-        world_vector = command_world_vector(command, frame.pose)
-        target = (origin[0] + world_vector[0], origin[1] + world_vector[1])
+        target = robot_point_to_world((command.forward_m, command.left_m), frame.pose)
+        world_vector = (target[0] - origin[0], target[1] - origin[1])
         heading = frame.pose.yaw_rad + command.yaw_rad
         self._command = (origin, target, heading)
         self._log(
             "world/command/translation",
             self._rr.Arrows2D(
-                origins=[world_to_view_point(origin)],
-                vectors=[world_to_view_vector(world_vector)],
+                origins=[world_to_view_xy(origin)],
+                vectors=[world_to_view_xy(world_vector)],
                 colors=[COMMAND_RGB],
                 radii=0.04,
             ),
@@ -699,7 +620,7 @@ class RerunVisualizer:
         self._log(
             "world/command/heading",
             self._rr.Arrows2D(
-                origins=[world_to_view_point(target)],
+                origins=[world_to_view_xy(target)],
                 vectors=[world_yaw_to_view_vector(heading, COMMAND_HEADING_LENGTH_M)],
                 colors=[COMMAND_RGB],
                 radii=0.025,
@@ -753,16 +674,9 @@ class RerunVisualizer:
             return
 
         origin = (frame.pose.x_m, frame.pose.y_m)
-        view_origin = world_to_view_point(origin)
+        view_origin = world_to_view_xy(origin)
         strips = [
-            [
-                view_origin,
-                world_to_view_point(
-                    point_along_heading(
-                        origin, heading, SCAN_HEADING_LENGTH_M
-                    )
-                ),
-            ]
+            [view_origin, world_to_view_xy(point_along_heading(origin, heading, SCAN_HEADING_LENGTH_M))]
             for heading in headings
         ]
         self._log(
@@ -779,11 +693,7 @@ class RerunVisualizer:
             "world/scan/current",
             self._rr.Arrows2D(
                 origins=[view_origin],
-                vectors=[
-                    world_yaw_to_view_vector(
-                        current_heading, SCAN_HEADING_LENGTH_M
-                    )
-                ],
+                vectors=[world_yaw_to_view_vector(current_heading, SCAN_HEADING_LENGTH_M)],
                 colors=[CURRENT_SCAN_HEADING_RGB],
                 radii=0.025,
             ),
@@ -808,14 +718,7 @@ class RerunVisualizer:
         for candidate in self._current_frontiers:
             candidate_id = str(candidate["candidate_id"])
             labels.append(candidate_id)
-            positions.append(
-                world_to_view_point(
-                    (
-                        float(candidate["world_x_m"]),
-                        float(candidate["world_y_m"]),
-                    )
-                )
-            )
+            positions.append(world_to_view_xy((candidate["world_x_m"], candidate["world_y_m"])))
             colors.append(
                 SELECTED_FRONTIER_RGB
                 if candidate_id == self._selected_frontier_id
@@ -840,10 +743,10 @@ class RerunVisualizer:
         link_segments = []
         link_colors = []
         for node in result.state.observation_history:
-            node_view_position = world_to_view_point(node.position_world_xy)
+            node_view_position = world_to_view_xy(node.position_world_xy)
             node_positions.append(node_view_position)
             color = DIRECTION_COLORS[node.state]
-            candidate_view_position = world_to_view_point(node.destination_world_xy)
+            candidate_view_position = world_to_view_xy(node.destination_world_xy)
             candidate_positions.append(candidate_view_position)
             candidate_colors.append(color)
             segments = dashed_line_segments(node_view_position, candidate_view_position)
@@ -859,10 +762,6 @@ class RerunVisualizer:
                     radii=0.16,
                 ),
             )
-        else:
-            self._clear("world/history/nodes")
-
-        if candidate_positions:
             self._log(
                 "world/history/candidates",
                 self._rr.Points2D(
@@ -872,6 +771,7 @@ class RerunVisualizer:
                 ),
             )
         else:
+            self._clear("world/history/nodes")
             self._clear("world/history/candidates")
 
         if not link_segments:
@@ -1006,10 +906,6 @@ def _send_default_blueprint(
         rr.send_blueprint(blueprint, recording=recording)
 
 
-def _rgb_to_numpy(rgb: RgbImage) -> np.ndarray:
-    return np.asarray(rgb, dtype=np.uint8)
-
-
 def _overlay_target_mask(image: np.ndarray, mask_array: np.ndarray) -> np.ndarray:
     """在副本上标出 YOLOE 掩码，保留原始 RGB。"""
     overlay = image.copy()
@@ -1042,13 +938,6 @@ def _draw_bbox_outline(
     image[max(top, bottom - thickness + 1) : bottom + 1, left : right + 1] = color
     image[top : bottom + 1, left : min(right + 1, left + thickness)] = color
     image[top : bottom + 1, max(left, right - thickness + 1) : right + 1] = color
-
-
-def _depth_to_numpy(depth: DepthImage) -> np.ndarray:
-    return np.asarray(
-        [[np.nan if value is None else value for value in row] for row in depth],
-        dtype=np.float32,
-    )
 
 
 def _map_pixel_geometry(grid: ObstacleMap):

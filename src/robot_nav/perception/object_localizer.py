@@ -8,121 +8,125 @@ from __future__ import annotations
 import math
 import statistics
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from itertools import product
-from typing import Iterable, Tuple
+from typing import Iterable, Optional, Tuple
 
-from robot_nav.interfaces.geometry import robot_point_to_world, world_point_to_robot
+from robot_nav.interfaces.geometry import camera_world_position, robot_point_to_world, world_point_to_robot
 from robot_nav.interfaces.types import (
-    NavigationFrame,
-    TargetEstimate,
     CameraExtrinsics,
     CameraIntrinsics,
     DepthImage,
-    MaskImage,
-    Pose2D,
+    NavigationFrame,
     ObjectLocalization,
+    Pose2D,
     TargetObservation,
 )
 
 
-def localize_object(frame: NavigationFrame, observation: TargetObservation, *, context, on_event) -> ObjectLocalization:
+@dataclass(frozen=True)
+class _Estimate:
+    """一次定位尝试。世界坐标为空表示失败，距离和方位角仅用于诊断。"""
+
+    reason: str
+    target_world_xy: Optional[Tuple[float, float]] = None
+    distance_m: Optional[float] = None
+    bearing_rad: Optional[float] = None
+    sample_count: int = 0
+
+
+def localize_object(
+    frame: NavigationFrame, observation: TargetObservation, *, context=None, on_event=None,
+) -> ObjectLocalization:
     """复用同帧 YOLOE 掩码测距；无对应掩码或无有效深度时依次尝试框和障碍射线。"""
-    started = time.monotonic()
-    on_event({"event": "object_localization_started", **context, "pose": asdict(frame.pose),
-              "map_frame_id": frame.obstacle_map.frame_id, "timestamp_s": frame.timestamp_s})
+    if on_event is not None:
+        context = context or {}
+        started = time.monotonic()
+        on_event({"event": "object_localization_started", **context, "pose": asdict(frame.pose),
+                  "map_frame_id": frame.obstacle_map.frame_id, "timestamp_s": frame.timestamp_s})
     bbox_norm, mask = observation.bbox_norm, observation.target_mask
     reasons = []
     method = "rgbd"
-    estimate = localize_segmented_object(frame, bbox_norm, mask)
+    estimate = _estimate_from_depth(frame, bbox_norm, mask)
     target_source = "yoloe_mask" if mask is not None else "yoloe_bbox"
-    if not estimate.success and mask is not None:
+    if estimate.target_world_xy is None and mask is not None:
         reasons.append(estimate.reason)
-        estimate = localize_segmented_object(frame, bbox_norm)
+        estimate = _estimate_from_depth(frame, bbox_norm)
         target_source = "yoloe_bbox"
-    if not estimate.success:
+    if estimate.target_world_xy is None:
         reasons.append(estimate.reason)
-        estimate = localize_obstacle_on_image_ray(frame, bbox_norm)
+        estimate = _estimate_from_obstacle(frame, bbox_norm)
         target_source, method = "bbox_obstacle", "obstacle_assumption"
     reasons.append(estimate.reason)
     result = ObjectLocalization(
-        target_world_xy=estimate.target_world_xy if estimate.success else None,
+        target_world_xy=estimate.target_world_xy,
         source=target_source,
         sample_count=estimate.sample_count, reason="; ".join(reasons),
     )
-    record = asdict(result)
-    record["target_source"] = record.pop("source")
-    on_event({"event": "object_localized", **context, **record, "bbox_norm": bbox_norm,
-              "localization_method": method,
-              "mask_used": estimate.success and target_source == "yoloe_mask",
-              "distance_m": estimate.distance_m, "bearing_rad": estimate.bearing_rad,
-              "duration_s": time.monotonic() - started,
-              # 仅供 Rerun 画同帧掩码；JSONL 边界排除图像对象。
-              "observation_frame": frame,
-              "observation": observation})
+    if on_event is not None:
+        on_event({
+            "event": "object_localized", **context, "bbox_norm": bbox_norm,
+            "target_world_xy": result.target_world_xy, "target_source": result.source,
+            "sample_count": result.sample_count, "reason": result.reason,
+            "localization_method": method, "mask_used": target_source == "yoloe_mask",
+            "distance_m": estimate.distance_m, "bearing_rad": estimate.bearing_rad,
+            "duration_s": time.monotonic() - started,
+            # 仅供 Rerun 画同帧掩码；JSONL 边界排除图像对象。
+            "observation_frame": frame, "observation": observation,
+        })
     return result
 
 
-def localize_obstacle_on_image_ray(frame: NavigationFrame, bbox_norm) -> TargetEstimate:
+def _estimate_from_obstacle(frame: NavigationFrame, bbox_norm) -> _Estimate:
     """用拍摄位姿投出射线，以首个已知障碍表面作为物体位置假设；不设假定距离。"""
     grid = frame.obstacle_map
     ray = _image_ray_world(frame, bbox_norm)
     if ray is None:
-        return TargetEstimate(False, "object_ray_calibration_invalid")
+        return _Estimate("object_ray_calibration_invalid")
     origin, heading = ray
     hit = _first_obstacle_on_ray(grid, origin, heading)
     if hit is None:
-        return TargetEstimate(False, "object_ray_has_no_obstacle")
+        return _Estimate("object_ray_has_no_obstacle")
     base_xy = world_point_to_robot(hit, frame.pose)
-    return TargetEstimate(
-        success=True,
+    return _Estimate(
         reason="target_assumed_from_bbox_obstacle",
-        target_base_xy=base_xy, target_world_xy=hit,
+        target_world_xy=hit,
         distance_m=math.hypot(*base_xy), bearing_rad=math.atan2(base_xy[1], base_xy[0]),
-        sample_count=0,
     )
 
 
-def localize_segmented_object(frame: NavigationFrame, bbox_norm, mask=None) -> TargetEstimate:
-    """返回目标在机器人与世界坐标系中的位置；输入不可靠时显式失败。
+def _estimate_from_depth(frame: NavigationFrame, bbox_norm, mask=None) -> _Estimate:
+    """估计目标在世界坐标系中的位置，距离和方位相对拍摄时的机器人。
 
     有掩码时只使用掩码像素；否则优先使用目标框中央区域，深度
     缺失时退回完整目标框。保留所有有限正深度点，不做背景筛选或假定距离回退。
     """
-    if frame.depth is None or frame.camera_intrinsics is None:
-        return TargetEstimate(False, "object_depth_or_intrinsics_missing")
-    if not _valid_bbox(bbox_norm):
-        return TargetEstimate(False, "target_bbox_invalid")
-    depth = _normalize_depth(frame.depth)
-    if depth is None:
-        return TargetEstimate(False, "target_depth_missing")
+    # 冻结快照时已验证深度与原图对齐，YOLOE 输出的掩码也匹配原图尺寸。
+    depth = frame.depth
     intrinsics = frame.camera_intrinsics
     extrinsics = frame.camera_extrinsics_in_robot
+    if depth is None or intrinsics is None:
+        return _Estimate("object_depth_or_intrinsics_missing")
     if not _valid_intrinsics(intrinsics) or not _valid_pose(frame.pose):
-        return TargetEstimate(False, "target_calibration_invalid")
+        return _Estimate("target_calibration_invalid")
     if not _valid_extrinsics(extrinsics):
-        return TargetEstimate(False, "camera_extrinsics_invalid")
+        return _Estimate("camera_extrinsics_invalid")
     height, width = len(depth), len(depth[0])
-    if not (
-        0.0 <= float(intrinsics.cx) < width
-        and 0.0 <= float(intrinsics.cy) < height
-    ):
-        return TargetEstimate(False, "target_calibration_invalid")
+    if not (0.0 <= intrinsics.cx < width and 0.0 <= intrinsics.cy < height):
+        return _Estimate("target_calibration_invalid")
     if mask is not None:
-        if not _mask_matches_image(mask, height, width):
-            return TargetEstimate(False, "target_mask_invalid")
         pixels = (
             (row, col) for row, mask_row in enumerate(mask)
             for col, selected in enumerate(mask_row) if selected
         )
         points_base, mask_pixel_count = _depth_points(depth, pixels, intrinsics, extrinsics)
         if mask_pixel_count == 0:
-            return TargetEstimate(False, "target_mask_empty")
+            return _Estimate("target_mask_empty")
     else:
         points_base = _bbox_depth_points(bbox_norm, depth, intrinsics, extrinsics)
 
     if not points_base:
-        return TargetEstimate(False, "target_depth_points_insufficient", sample_count=0)
+        return _Estimate("target_depth_points_insufficient")
     return _estimate_world_target(points_base, frame.pose, used_target_mask=mask is not None)
 
 
@@ -131,23 +135,17 @@ def _image_ray_world(frame, bbox_norm):
     k = frame.camera_intrinsics
     if frame.rgb is None or len(frame.rgb) == 0 or len(frame.rgb[0]) == 0 or k is None:
         return None
-    if not _valid_intrinsics(k) or not _valid_bbox(bbox_norm):
+    if not _valid_intrinsics(k):
         return None
     x0, y0, x1, y1 = bbox_norm
     u = (x0 + x1) * 0.5 * len(frame.rgb[0])
     v = (y0 + y1) * 0.5 * len(frame.rgb)
-    left, up = (k.cx - u) / k.fx, (k.cy - v) / k.fy
     e, pose = frame.camera_extrinsics_in_robot, frame.pose
-    rolled_left = left * math.cos(e.roll_rad) + up * math.sin(e.roll_rad)
-    rolled_up = -left * math.sin(e.roll_rad) + up * math.cos(e.roll_rad)
-    forward = math.cos(e.pitch_down_rad) + rolled_up * math.sin(e.pitch_down_rad)
-    if math.hypot(forward, rolled_left) < 1e-9:
+    forward, left = _horizontal_projection(v, u, 1.0, k, e)
+    if math.hypot(forward, left) < 1e-9:
         return None
-    heading = pose.yaw_rad + e.yaw_rad + math.atan2(rolled_left, forward)
-    c, s = math.cos(pose.yaw_rad), math.sin(pose.yaw_rad)
-    origin = (pose.x_m + c * e.forward_m - s * e.left_m,
-              pose.y_m + s * e.forward_m + c * e.left_m)
-    return origin, heading
+    heading = pose.yaw_rad + e.yaw_rad + math.atan2(left, forward)
+    return camera_world_position(frame), heading
 
 
 def _first_obstacle_on_ray(grid, origin_world, heading_world):
@@ -217,16 +215,12 @@ def _estimate_world_target(points_base, robot_pose_world, used_target_mask):
     target_left = float(statistics.median(point[1] for point in points_base))
     distance = math.hypot(target_forward, target_left)
     if not math.isfinite(distance):
-        return TargetEstimate(
-            False, "target_distance_invalid", sample_count=len(points_base)
-        )
+        return _Estimate("target_distance_invalid", sample_count=len(points_base))
 
     bearing = math.atan2(target_left, target_forward)
     target_world_xy = robot_point_to_world((target_forward, target_left), robot_pose_world)
-    return TargetEstimate(
-        success=True,
+    return _Estimate(
         reason="target_grounded_with_mask" if used_target_mask else "target_grounded",
-        target_base_xy=(target_forward, target_left),
         target_world_xy=target_world_xy,
         distance_m=distance,
         bearing_rad=bearing,
@@ -242,6 +236,7 @@ def _depth_points(
 ) -> Tuple[list[Tuple[float, float]], int]:
     """把选中像素的有限正深度投影到机器人平面；像素数用于区分空掩码与深度缺测。"""
     points_base = []
+    cosine, sine = math.cos(extrinsics.yaw_rad), math.sin(extrinsics.yaw_rad)
     pixel_count = 0
     for row, col in pixels:
         pixel_count += 1
@@ -251,21 +246,12 @@ def _depth_points(
         forward_camera = float(raw_depth)
         if forward_camera <= 0.0:
             continue
-        points_base.append(_camera_pixel_to_robot(row, col, forward_camera, intrinsics, extrinsics))
+        forward, left = _horizontal_projection(row, col, forward_camera, intrinsics, extrinsics)
+        points_base.append((
+            extrinsics.forward_m + cosine * forward - sine * left,
+            extrinsics.left_m + sine * forward + cosine * left,
+        ))
     return points_base, pixel_count
-
-
-def _normalize_depth(depth_m: DepthImage):
-    """把任意二维序列冻结为矩形行序列；非法输入返回 None。"""
-    rows = tuple(tuple(row) for row in depth_m)
-    if not rows or not rows[0] or any(len(row) != len(rows[0]) for row in rows):
-        return None
-    return rows
-
-
-def _mask_matches_image(mask: MaskImage, height: int, width: int) -> bool:
-    """仅校验掩码为与深度图同尺寸的二维矩形。"""
-    return len(mask) == height and all(len(row) == width for row in mask)
 
 
 def _bbox_pixels(
@@ -285,62 +271,24 @@ def _bbox_pixels(
     return range(first_row, last_row), range(first_col, last_col)
 
 
-def _camera_pixel_to_robot(
-    row: int,
-    col: int,
+def _horizontal_projection(
+    row: float,
+    col: float,
     forward_camera: float,
     intrinsics: CameraIntrinsics,
     extrinsics: CameraExtrinsics,
 ) -> Tuple[float, float]:
-    """把一个带深度的相机像素投影到机器人平面。"""
+    """按 roll、pitch 投影到水平面。深度点和框中心射线共用，yaw 由调用方处理。"""
     # 像素向右、向下增长；内部使用前、左、上，因此横纵坐标都取负号。
-    left_camera = -(
-        (float(col) - float(intrinsics.cx))
-        * forward_camera
-        / float(intrinsics.fx)
-    )
-    up_camera = -(
-        (float(row) - float(intrinsics.cy))
-        * forward_camera
-        / float(intrinsics.fy)
-    )
-    forward_base, left_base = _camera_point_to_robot(
-        forward_camera,
-        left_camera,
-        up_camera,
-        extrinsics,
-    )
-    return forward_base, left_base
-
-
-def _camera_point_to_robot(
-    forward_camera: float,
-    left_camera: float,
-    up_camera: float,
-    extrinsics: CameraExtrinsics,
-) -> Tuple[float, float]:
-    """按 roll、pitch、yaw 顺序把相机光学点转换到机器人平面。"""
-    roll_cosine = math.cos(float(extrinsics.roll_rad))
-    roll_sine = math.sin(float(extrinsics.roll_rad))
+    left_camera = (intrinsics.cx - col) * forward_camera / intrinsics.fx
+    up_camera = (intrinsics.cy - row) * forward_camera / intrinsics.fy
+    roll_cosine = math.cos(extrinsics.roll_rad)
+    roll_sine = math.sin(extrinsics.roll_rad)
     rolled_left = left_camera * roll_cosine + up_camera * roll_sine
     rolled_up = -left_camera * roll_sine + up_camera * roll_cosine
 
-    pitch_cosine = math.cos(float(extrinsics.pitch_down_rad))
-    pitch_sine = math.sin(float(extrinsics.pitch_down_rad))
-    pitched_forward = (
-        forward_camera * pitch_cosine + rolled_up * pitch_sine
-    )
-
-    yaw_cosine = math.cos(float(extrinsics.yaw_rad))
-    yaw_sine = math.sin(float(extrinsics.yaw_rad))
-    return (
-        float(extrinsics.forward_m)
-        + yaw_cosine * pitched_forward
-        - yaw_sine * rolled_left,
-        float(extrinsics.left_m)
-        + yaw_sine * pitched_forward
-        + yaw_cosine * rolled_left,
-    )
+    pitch = extrinsics.pitch_down_rad
+    return forward_camera * math.cos(pitch) + rolled_up * math.sin(pitch), rolled_left
 
 
 def _valid_intrinsics(intrinsics: CameraIntrinsics) -> bool:
@@ -368,11 +316,3 @@ def _valid_extrinsics(extrinsics: CameraExtrinsics) -> bool:
             extrinsics.roll_rad,
         )
     )
-
-
-def _valid_bbox(bbox):
-    """模型输出、深度定位和障碍射线共用的 0～1 xyxy 框校验。"""
-    if bbox is None or len(bbox) != 4:
-        return False
-    return (all(math.isfinite(value) and 0.0 <= value <= 1.0 for value in bbox)
-            and bbox[0] < bbox[2] and bbox[1] < bbox[3])

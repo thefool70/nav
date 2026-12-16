@@ -3,52 +3,31 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional, Protocol
+from dataclasses import dataclass
+from typing import Any, Mapping, Optional
 
 from json_repair import repair_json
 
 from robot_nav.interfaces.types import SceneConfirmation
-
-
-@dataclass(frozen=True)
-class VlmInputImage:
-    """按行紧凑存储的 RGB 图像。"""
-
-    width_px: int
-    height_px: int
-    rgb_bytes: bytes
+from robot_nav.perception.snapshots import PackedImage
 
 
 @dataclass(frozen=True)
 class VlmInteraction:
-    """供 Rerun 复盘的一次场景确认请求或回应。"""
+    """供 Rerun 复盘的一次场景确认。发送时没有结果，返回时携带同一份判断或错误。"""
 
     interaction_id: int
-    phase: str
     endpoint_url: str
     model: str
     api_format: str
-    reasoning_effort: Optional[str]
     max_output_tokens: int
     prompt: str
-    image: VlmInputImage
+    image: PackedImage
+    context: Mapping[str, Any]
     assistant_text: str = ""
     response_json: str = ""
-    parsed_result: str = ""
-    error: str = ""
-    context: Mapping[str, Any] = field(default_factory=dict)
-    started_monotonic_s: float = 0.0
+    parsed_result: Optional[SceneConfirmation] = None
     elapsed_s: Optional[float] = None
-
-
-class SceneObserver(Protocol):
-    """每轮环视完成后只提交一次合图。"""
-
-    def confirm_scene(
-        self, image: VlmInputImage, scene: str,
-        *, trace_context: Optional[Mapping[str, Any]] = None,
-    ) -> SceneConfirmation: ...
 
 
 def scene_confirmation_prompt(scene: str) -> str:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any, Mapping, Tuple
 
 from robot_nav.interfaces.types import NavigationResult
@@ -64,7 +63,8 @@ class PerceptionTrace:
         row[f"{name}_frame"] = frame_index
         return (job_id,)
 
-    def record_cycle(self, result: NavigationResult, frame_index: int) -> None:
+    def record_cycle(self, result: NavigationResult, frame_index: int) -> Tuple[int, ...]:
+        """登记本轮领取的任务，并返回需要刷新归档的编号。"""
         self.cycle_index += 1
         details = result.debug.details
         received = details.get("semantic_received_jobs", ())
@@ -76,26 +76,30 @@ class PerceptionTrace:
         parts = [f"C{self.cycle_index} / frame {frame_index}: {result.debug.stage}"]
         if details.get("semantic_background_paused"):
             parts.append("Background detection queue paused.")
-        if received:
-            parts.append("Received: " + ", ".join(f"J{item['job_id']}" for item in received))
+        received_ids = tuple(item["job_id"] for item in received)
+        if received_ids:
+            parts.append("Received: " + ", ".join(f"J{job_id}" for job_id in received_ids))
         clue = result.state.active_target_clue
         if clue is not None:
             parts.append(f"Active clue: {clue.clue_id}")
         self.current_usage = "\n\n".join(parts)
+        return received_ids
 
     def record_interaction(self, interaction: VlmInteraction, frame_index: int) -> None:
         call = self.calls.setdefault(interaction.interaction_id, {})
-        call[f"{interaction.phase}_frame"] = frame_index
         call["clue"] = interaction.context["clue_id"]
         call["elapsed_s"] = interaction.elapsed_s
-        if interaction.phase == "request":
+        result = interaction.parsed_result
+        if result is None:
+            call["request_frame"] = frame_index
             call["result"] = "in flight"
-        elif interaction.error:
+            return
+        call["response_frame"] = frame_index
+        if result.error:
             call["result"] = "error"
         else:
-            result = json.loads(interaction.parsed_result)
-            answer = "yes" if result["found"] else "no"
-            call["result"] = f"{answer} ({result['confidence']:.2f})"
+            answer = "yes" if result.found else "no"
+            call["result"] = f"{answer} ({result.confidence:.2f})"
 
     def overview(self) -> str:
         queued = sum(row.get("event") == "queued" and "stopped_frame" not in row

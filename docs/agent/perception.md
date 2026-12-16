@@ -36,9 +36,10 @@ JSONL 省略图像、帧和掩码，原图和合图见 [Rerun 排错](visualizat
   `details.model_path / class_mapping` 记录实际权重与每个类别的提示词。
 - 加载或推理卡住时读 `data/run_logs/semantic-*/models/yoloe.log`。
   `yoloe_worker.py` 每 20 s 输出一次长调用栈，真正的等待上限看 `object_timeout_s`
-  （默认 120 s）。扫描与视频共用一个进程，等待请求锁和等待结果分别计时。
+  （默认 120 s）。扫描、视频和环视共用一个进程，等待请求锁的时间计入本次请求超时。
 - `perception/models/yoloe.py::detect_boxes` 把 `--yolo-confidence`（默认 0.70）传入模型。
   框按置信度降序返回，`retina_masks` 应与原图同尺寸。`yoloe_worker.py` 按实例传输框、类别、分数和位压缩掩码。
+  `yoloe_process.py::_decode_mask` 校验字节数，按原图尺寸还原只读掩码。
 - 模型选择和初始化发生在创建设备前。YOLOE 初始化失败不会进入 Hermes 正式清图或运动。
 
 ## 视频在刷新，扫描或线索没有前进

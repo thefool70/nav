@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import math
 
-import numpy as np
-
 from robot_nav.interfaces.types import ActionPurpose, SearchPhase
 from robot_nav.recording.visualization.observation_card import render_observation_card
 from robot_nav.recording.visualization.perception_trace import detection_text
+from robot_nav.recording.visualization.view_geometry import world_to_view_xy, world_yaw_to_view_vector
 
 
 NODE_COLORS = {
@@ -71,6 +70,9 @@ class SemanticWorldNodes:
         elif name == "stopped":
             for stopped in event["job_ids"]:
                 self._set_state(stopped, "stopped")
+        elif name == "scene_objects_rejected":
+            for clue_id in event["clue_ids"]:
+                self._set_state(self._clues.get(clue_id), "checked", "Excluded by scene confirmation")
         elif name == "object_localization_started" and job_id in self._nodes:
             self._localizing = self._focus = job_id
             self._clues[event["clue_id"]] = job_id
@@ -87,6 +89,9 @@ class SemanticWorldNodes:
             job_id = item["job_id"]
             for clue_id in item["clue_ids"]:
                 self._clues[clue_id] = job_id
+            # 被去重或排除的检测没有可执行线索，迟到的 completed 也不能把它标回目标。
+            if item["found"] and not item["clue_ids"]:
+                self._set_state(job_id, "checked", "Detection received without a new clue")
             self._dirty.add(job_id)
         if "failed_clue_id" in details:
             self._set_state(self._clues.get(details["failed_clue_id"]), "failed", details.get("reason", ""))
@@ -125,7 +130,7 @@ class SemanticWorldNodes:
             return
         pose, heading = view["pose"], view["heading_world_rad"]
         path = f"world/observations/J{job_id:06d}/V1"
-        rgb = np.frombuffer(image.rgb_bytes, dtype=np.uint8).reshape(image.height_px, image.width_px, 3)
+        rgb = image.rgb_array()
         raw = self._rr.Image(rgb)
         self._log(path + "/rgb", [raw.buffer, raw.format])
         step = max(1, math.ceil(image.width_px / 336), math.ceil(image.height_px / 240))
@@ -149,8 +154,8 @@ class SemanticWorldNodes:
         job_id, state = node["job_id"], node["state"]
         color = NODE_COLORS[state]
         pose, heading = node["pose"], node["heading"]
-        origin = (pose["x_m"], -pose["y_m"])
-        vector = (0.30 * math.cos(heading), -0.30 * math.sin(heading))
+        origin = world_to_view_xy((pose["x_m"], pose["y_m"]))
+        vector = world_yaw_to_view_vector(heading, 0.30)
         point = (origin[0] + vector[0], origin[1] + vector[1])
         job = node["job"]
         node["navigation"] = ("clue created" if job.get("clue_ids") else
@@ -185,7 +190,7 @@ class SemanticWorldNodes:
         nearby = {}
         for key in candidates:
             pose = nodes[key]["pose"]
-            xy = (pose["x_m"], -pose["y_m"])
+            xy = world_to_view_xy((pose["x_m"], pose["y_m"]))
             owner = next((other for other, pos in shown.items() if math.dist(pos, xy) < JOB_SPACING_M), None)
             if owner is None:
                 shown[key] = xy

@@ -2,24 +2,38 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, asdict, replace
+from dataclasses import asdict, dataclass, replace
 from itertools import chain
 from typing import Optional, Tuple
 
 import numpy as np
 
-from robot_nav.interfaces.types import (CameraExtrinsics, CameraIntrinsics, NavigationFrame, Pose2D,
-                           ObservationView, TargetObservation)
+from robot_nav.interfaces.types import (
+    CameraExtrinsics,
+    CameraIntrinsics,
+    NavigationFrame,
+    ObservationView,
+    TargetObservation,
+)
 
 
 @dataclass(frozen=True)
-class BufferedScanImage:
-    """不携带地图的紧凑扫描帧，避免把大图放入感知缓冲。"""
+class PackedImage:
+    """按行紧凑存储的 RGB 图像，供检测、场景合图和可视化共用。"""
 
     width_px: int
     height_px: int
     rgb_bytes: bytes
-    pose: Pose2D
+
+    def rgb_array(self) -> np.ndarray:
+        """返回共享原始字节的只读 H×W×3 视图。"""
+        return np.frombuffer(self.rgb_bytes, dtype=np.uint8).reshape(self.height_px, self.width_px, 3)
+
+
+@dataclass(frozen=True)
+class BufferedScanImage(PackedImage):
+    """采集图保留同帧标定，拍摄位姿与时间由 CapturedView.coverage 保存。"""
+
     intrinsics: CameraIntrinsics
     camera_extrinsics_in_robot: CameraExtrinsics
 
@@ -36,9 +50,7 @@ class CapturedView:
     yolo_observations: Tuple[TargetObservation, ...] = ()
 
 
-def buffer_scan_image(
-    frame: NavigationFrame,
-) -> BufferedScanImage:
+def buffer_scan_image(frame: NavigationFrame) -> BufferedScanImage:
     """保留原始分辨率与同帧标定，让归一化框直接对应历史 RGB-D。"""
     if frame.rgb is None or frame.camera_intrinsics is None:
         raise ValueError("目标检测需要 RGB 和相机内参")
@@ -46,7 +58,6 @@ def buffer_scan_image(
         width_px=len(frame.rgb[0]),
         height_px=len(frame.rgb),
         rgb_bytes=bytes(chain.from_iterable(chain.from_iterable(frame.rgb))),
-        pose=frame.pose,
         intrinsics=frame.camera_intrinsics,
         camera_extrinsics_in_robot=frame.camera_extrinsics_in_robot,
     )
@@ -75,14 +86,13 @@ def clue_frame(view: CapturedView, current: NavigationFrame) -> NavigationFrame:
     image = view.image
     if view.map_frame_id != current.obstacle_map.frame_id:
         raise ValueError("历史图像与当前地图坐标系不同")
-    rgb = np.frombuffer(image.rgb_bytes, dtype=np.uint8).reshape(image.height_px, image.width_px, 3)
-    return replace(current, rgb=rgb, depth=view.depth, pose=image.pose,
+    return replace(current, rgb=image.rgb_array(), depth=view.depth, pose=view.coverage.pose,
                    timestamp_s=view.coverage.timestamp_s, camera_intrinsics=image.intrinsics,
                    camera_extrinsics_in_robot=image.camera_extrinsics_in_robot)
 
 
-def view_trace(view: CapturedView):
+def view_trace(view: CapturedView, view_id: int = 1):
     """按画面编号和拍摄时间关联检测与环视记录，不携带覆盖点大数组。"""
-    return {"view_id": 1, "map_frame_id": view.map_frame_id,
+    return {"view_id": view_id, "map_frame_id": view.map_frame_id,
             "timestamp_s": view.coverage.timestamp_s, "pose": asdict(view.coverage.pose),
             "heading_world_rad": view.coverage.camera_heading_world_rad}

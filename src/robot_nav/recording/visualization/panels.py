@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
+from dataclasses import asdict
 from typing import Any, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from robot_nav.interfaces.geometry import action_command
+from robot_nav.interfaces.geometry import action_command, robot_point_to_world
 from robot_nav.interfaces.types import (
     NavigationFrame,
     NavigationResult,
     SearchDirectionState,
 )
 from robot_nav.perception.scene_confirmation import VlmInteraction
-from robot_nav.recording.visualization.view_geometry import command_world_vector
 from robot_nav.recording.visualization.perception_trace import context_text
 
 BBOX_RGB = (0, 255, 80)
@@ -42,37 +43,35 @@ STATUS_FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/arphic/uming.ttc",
     "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
 )
-_FONT_NOTICE_PRINTED = False
-
-
-def vlm_card_text(interaction: VlmInteraction) -> str:
-    """构造单卡片的文本回退内容。"""
-    parts = [
-        (
-            f"VLM R{interaction.interaction_id} | "
-            f"scene confirmation | {_vlm_card_status(interaction)}"
-        )
-    ]
-    for title, body in _vlm_card_sections(interaction):
-        parts.append(f"[{title}]\n{body}")
-        if title == "完整输入提示词":
-            parts.append(
-                "[实际输入 RGB]\n"
-                f"{interaction.image.width_px}x"
-                f"{interaction.image.height_px} RGB"
-            )
-    return "\n\n".join(parts)
 
 
 def render_vlm_interaction_card(
+    font: Optional[object],
+    interaction: VlmInteraction,
+) -> Tuple[str, Optional[np.ndarray]]:
+    """一份场景交互生成完整文本，有本地 CJK 字体时再生成同内容的图文卡片。"""
+    sections = _vlm_card_sections(interaction)
+    parts = [_vlm_card_title(interaction)]
+    for title, body in sections:
+        if body is None:
+            body = f"{interaction.image.width_px}x{interaction.image.height_px} RGB"
+        parts.append(f"[{title}]\n{body}")
+    text = "\n\n".join(parts)
+    if font is None:
+        return text, None
+    return text, _render_vlm_card_image(font, interaction, sections)
+
+
+def _render_vlm_card_image(
     font: object,
     interaction: VlmInteraction,
+    sections: Tuple[Tuple[str, Optional[str]], ...],
 ) -> np.ndarray:
     """把完整 VLM 交互和输入图渲染为一张 CJK 卡片。"""
     from PIL import Image, ImageDraw
 
     packed = interaction.image
-    input_image = Image.frombytes("RGB", (packed.width_px, packed.height_px), packed.rgb_bytes)
+    input_image = Image.fromarray(packed.rgb_array())
     max_inner_width = VLM_CARD_MAX_WIDTH - 2 * VLM_CARD_PADDING_PX
     if input_image.width > max_inner_width:
         scale = max_inner_width / input_image.width
@@ -84,28 +83,17 @@ def render_vlm_interaction_card(
             Image.Resampling.LANCZOS,
         )
 
-    card_width = max(
-        VLM_CARD_MIN_WIDTH,
-        min(
-            VLM_CARD_MAX_WIDTH,
-            input_image.width + 2 * VLM_CARD_PADDING_PX,
-        ),
-    )
+    card_width = max(VLM_CARD_MIN_WIDTH, input_image.width + 2 * VLM_CARD_PADDING_PX)
     max_text_width = card_width - 2 * VLM_CARD_PADDING_PX
     wrapped_sections = [
-        (
-            title,
-            _wrap_multiline_text(font, body, max_text_width),
-        )
-        for title, body in _vlm_card_sections(interaction)
+        (title, None if body is None else _wrap_multiline_text(font, body, max_text_width))
+        for title, body in sections
     ]
     line_height = STATUS_FONT_SIZE + STATUS_LINE_SPACING_PX
     card_height = 2 * VLM_CARD_PADDING_PX + line_height
-    for title, lines in wrapped_sections:
+    for _, lines in wrapped_sections:
         card_height += VLM_CARD_GAP_PX + line_height
-        card_height += len(lines) * line_height
-        if title == "完整输入提示词":
-            card_height += VLM_CARD_GAP_PX + line_height + input_image.height
+        card_height += input_image.height if lines is None else len(lines) * line_height
 
     card = Image.new("RGB", (card_width, card_height), STATUS_BG_RGB)
     draw = ImageDraw.Draw(card)
@@ -117,10 +105,7 @@ def render_vlm_interaction_card(
     y = VLM_CARD_PADDING_PX
     draw.text(
         (VLM_CARD_PADDING_PX, y),
-        (
-            f"VLM R{interaction.interaction_id} | "
-            f"scene confirmation | {_vlm_card_status(interaction)}"
-        ),
+        _vlm_card_title(interaction),
         font=font,
         fill=VLM_CARD_TITLE_RGB,
     )
@@ -128,6 +113,20 @@ def render_vlm_interaction_card(
 
     for title, lines in wrapped_sections:
         y += VLM_CARD_GAP_PX
+        if lines is None:
+            draw.text(
+                (VLM_CARD_PADDING_PX, y), f"{title} ({packed.width_px}x{packed.height_px})",
+                font=font, fill=VLM_CARD_SECTION_RGB,
+            )
+            y += line_height
+            image_x = (card_width - input_image.width) // 2
+            card.paste(input_image, (image_x, y))
+            draw.rectangle(
+                (image_x, y, image_x + input_image.width - 1, y + input_image.height - 1),
+                outline=VLM_CARD_IMAGE_BORDER_RGB, width=2,
+            )
+            y += input_image.height
+            continue
         draw.line(
             (
                 VLM_CARD_PADDING_PX,
@@ -154,33 +153,6 @@ def render_vlm_interaction_card(
             )
             y += line_height
 
-        if title != "完整输入提示词":
-            continue
-        y += VLM_CARD_GAP_PX
-        draw.text(
-            (VLM_CARD_PADDING_PX, y),
-            (
-                "实际输入 RGB "
-                f"({interaction.image.width_px}x"
-                f"{interaction.image.height_px})"
-            ),
-            font=font,
-            fill=VLM_CARD_SECTION_RGB,
-        )
-        y += line_height
-        image_x = (card_width - input_image.width) // 2
-        card.paste(input_image, (image_x, y))
-        draw.rectangle(
-            (
-                image_x,
-                y,
-                image_x + input_image.width - 1,
-                y + input_image.height - 1,
-            ),
-            outline=VLM_CARD_IMAGE_BORDER_RGB,
-            width=2,
-        )
-        y += input_image.height
     return np.asarray(card)
 
 
@@ -224,8 +196,8 @@ def motion_status_text(
             f"yaw={math.degrees(headings[scan_index]):.1f}deg"
         )
         lines.append(_scan_basis_text(result.debug.details["scan_mode"]))
-    if action_command(result.action, frame.pose) is not None:
-        command = action_command(result.action, frame.pose)
+    command = action_command(result.action, frame.pose)
+    if command is not None:
         lines.append(
             f"command move={math.hypot(command.forward_m, command.left_m):.2f}m "
             f"turn={math.degrees(command.yaw_rad):.1f}deg"
@@ -305,15 +277,6 @@ def load_panel_font() -> Optional[object]:
     return None
 
 
-def print_font_notice_once() -> None:
-    """Pillow/CJK 字体缺失时最多打印一次提示，避免每个周期刷屏。"""
-    global _FONT_NOTICE_PRINTED
-    if _FONT_NOTICE_PRINTED:
-        return
-    _FONT_NOTICE_PRINTED = True
-    print("提示：Pillow 或 CJK 字体不可用，面板回退为 ASCII 文本")
-
-
 def render_status_image(font: object, lines: List[str]) -> np.ndarray:
     """把状态行渲染为深色背景 RGB 图像，供 rr.Image 记录。"""
     from PIL import Image, ImageDraw
@@ -358,13 +321,9 @@ def status_lines(
             f"yaw={math.degrees(frame.pose.yaw_rad):.1f} deg"
         ),
     ]
-    if action_command(result.action, frame.pose) is not None:
-        command = action_command(result.action, frame.pose)
-        world_vector = command_world_vector(command, frame.pose)
-        target_world = (
-            frame.pose.x_m + world_vector[0],
-            frame.pose.y_m + world_vector[1],
-        )
+    command = action_command(result.action, frame.pose)
+    if command is not None:
+        target_world = robot_point_to_world((command.forward_m, command.left_m), frame.pose)
         lines.append(
             "command: "
             f"move={math.hypot(command.forward_m, command.left_m):.2f} m, "
@@ -383,7 +342,7 @@ def status_lines(
         (
             "map legend: robot=blue, frontier=green, selected=yellow, "
             "command=orange, adapter target=red, adapter path=purple",
-            "history links: pending=yellow, committed=blue, explored=gray, "
+            "history links: committed=blue, explored=gray, "
             "invalidated=red, stalled=orange",
         )
     )
@@ -520,15 +479,13 @@ def _history_status_lines(result):
 
 
 def _vlm_request_metadata(interaction: VlmInteraction) -> str:
-    """构造不含凭据、但覆盖全部模型请求参数的可读文本。"""
-    reasoning = interaction.reasoning_effort or "none"
+    """列出场景确认的接口、模型、输入尺寸和耗时，不记录凭据。"""
     return "\n".join(
         (
             f"interaction_id: {interaction.interaction_id}",
             f"endpoint: {interaction.endpoint_url}",
             f"model: {interaction.model}",
             f"api_format: {interaction.api_format}",
-            f"reasoning_effort: {reasoning}",
             f"max_output_tokens: {interaction.max_output_tokens}",
             f"request_elapsed_s: {interaction.elapsed_s if interaction.elapsed_s is not None else 'in flight'}",
             (
@@ -542,14 +499,16 @@ def _vlm_request_metadata(interaction: VlmInteraction) -> str:
 
 def _vlm_card_sections(
     interaction: VlmInteraction,
-) -> Tuple[Tuple[str, str], ...]:
-    """按请求顺序组织卡片文本，不丢弃模型原始回应。"""
+) -> Tuple[Tuple[str, Optional[str]], ...]:
+    """按请求顺序排列卡片。正文为 None 的位置放入实际提交的图像。"""
     sections = [
         ("来源与编号对应", context_text(interaction.context)),
         ("请求参数", _vlm_request_metadata(interaction)),
         ("完整输入提示词", interaction.prompt or "<empty>"),
+        ("实际输入 RGB", None),
     ]
-    if interaction.phase == "request":
+    result = interaction.parsed_result
+    if result is None:
         sections.append(("模型输出", "等待模型返回……"))
         return tuple(sections)
 
@@ -560,19 +519,21 @@ def _vlm_card_sections(
                 "完整 HTTP JSON",
                 interaction.response_json or "<no response>",
             ),
-            ("解析结果", interaction.parsed_result or "<not parsed>"),
-            ("错误", interaction.error or "<none>"),
+            ("解析结果", json.dumps(asdict(result), ensure_ascii=False)),
+            ("错误", result.error or "<none>"),
         )
     )
     return tuple(sections)
 
 
-def _vlm_card_status(interaction: VlmInteraction) -> str:
-    if interaction.phase == "request":
-        return "等待模型返回"
-    if interaction.error:
-        return "场景确认失败，请查看错误详情"
-    return "已完成"
+def _vlm_card_title(interaction: VlmInteraction) -> str:
+    if interaction.parsed_result is None:
+        status = "等待模型返回"
+    elif interaction.parsed_result.error:
+        status = "场景确认失败，请查看错误详情"
+    else:
+        status = "已完成"
+    return f"VLM R{interaction.interaction_id} | scene confirmation | {status}"
 
 
 def _wrap_multiline_text(

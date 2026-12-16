@@ -8,9 +8,9 @@ import math
 import struct
 import time
 import zlib
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Any, Callable, Mapping, Optional, Tuple
+from typing import Any, Callable, Mapping, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -18,11 +18,11 @@ from urllib.request import Request, urlopen
 from robot_nav.interfaces.types import SceneConfirmation
 from robot_nav.perception.scene_confirmation import (
     SCENE_CONFIRMATION_SCHEMA,
-    VlmInputImage,
     VlmInteraction,
     parse_scene_confirmation,
     scene_confirmation_prompt,
 )
+from robot_nav.perception.snapshots import PackedImage
 
 
 class _ModelRequestError(RuntimeError):
@@ -43,12 +43,11 @@ class OpenAICompatibleConfig:
 
     endpoint_url: str
     model: str
-    api_key: str = field(default="", repr=False)
-    timeout_s: float = 60.0
-    api_format: OpenAIApiFormat = OpenAIApiFormat.CHAT_COMPLETIONS
-    max_output_tokens: int = 2048
-    reasoning_effort: Optional[str] = None
-    opencode_session_id: Optional[str] = None
+    api_key: str = field(repr=False)
+    timeout_s: float
+    api_format: OpenAIApiFormat
+    max_output_tokens: int
+    opencode_session_id: str
 
 
 def is_local_qwen(endpoint_url: str, model: str, api_format: str) -> bool:
@@ -75,32 +74,30 @@ class OpenAICompatibleSceneObserver:
         self._interaction_index = 0
 
     def confirm_scene(
-        self, image: VlmInputImage, scene: str,
-        *, trace_context: Optional[Mapping[str, Any]] = None,
+        self, image: PackedImage, scene: str, *, trace_context: Mapping[str, Any],
     ) -> SceneConfirmation:
         """只发送场景名称和合图，视角与线索信息仅供复盘。"""
         prompt = scene_confirmation_prompt(scene)
         self._interaction_index += 1
         interaction = VlmInteraction(
             interaction_id=self._interaction_index,
-            phase="request",
             endpoint_url=self._config.endpoint_url.strip(),
             model=self._config.model.strip(),
             api_format=self._config.api_format.value,
-            reasoning_effort=self._config.reasoning_effort,
             max_output_tokens=self._config.max_output_tokens,
             prompt=prompt,
             image=image,
-            context=dict(trace_context or {}),
-            started_monotonic_s=time.monotonic(),
+            context=trace_context,
         )
+        started = time.monotonic()
         if self._on_vlm_interaction is not None:
             self._on_vlm_interaction(interaction)
 
         assistant_text, response_json = "", ""
         try:
             response = self._request_model(prompt, image)
-            response_json = json.dumps(response, ensure_ascii=False, indent=2)
+            if self._on_vlm_interaction is not None:
+                response_json = json.dumps(response, ensure_ascii=False, indent=2)
             assistant_text = self._response_text(response)
             parsed = parse_scene_confirmation(assistant_text)
         except (_ModelRequestError, OSError, ValueError) as exc:
@@ -109,21 +106,22 @@ class OpenAICompatibleSceneObserver:
         result = replace(parsed, interaction_id=interaction.interaction_id)
         if self._on_vlm_interaction is not None:
             self._on_vlm_interaction(replace(
-                interaction, phase="response", assistant_text=assistant_text,
-                response_json=response_json, parsed_result=json.dumps(asdict(result), ensure_ascii=False),
-                error=result.error, elapsed_s=time.monotonic() - interaction.started_monotonic_s,
+                interaction, assistant_text=assistant_text, response_json=response_json,
+                parsed_result=result, elapsed_s=time.monotonic() - started,
             ))
         return result
 
-    def _request_model(self, prompt: str, image: VlmInputImage) -> Any:
+    def _request_model(self, prompt: str, image: PackedImage) -> Any:
         """按所选 API 格式发送合图，保留完整 JSON 回应供 Rerun 查看。"""
-        image_url = _packed_rgb_to_png_data_url(image)
+        image_base64 = _png_base64(image)
+        if self._config.api_format is OpenAIApiFormat.ANTHROPIC_MESSAGES:
+            return self._post_json(_anthropic_messages_payload(self._config, prompt, image_base64))
+
+        image_url = f"data:image/png;base64,{image_base64}"
         if self._config.api_format is OpenAIApiFormat.CHAT_COMPLETIONS:
             payload = _chat_completions_payload(self._config, prompt, image_url)
-        elif self._config.api_format is OpenAIApiFormat.RESPONSES:
-            payload = _responses_payload(self._config, prompt, image_url)
         else:
-            payload = _anthropic_messages_payload(self._config, prompt, image_url)
+            payload = _responses_payload(self._config, prompt, image_url)
         return self._post_json(payload)
 
     def _response_text(self, response_payload: Any) -> str:
@@ -140,18 +138,15 @@ class OpenAICompatibleSceneObserver:
             "Accept": "application/json",
             "Content-Type": "application/json",
             "User-Agent": "robot-nav/0.1 multimodal client",
+            "x-opencode-session": self._config.opencode_session_id,
         }
         if self._config.api_key.strip():
             if self._config.api_format is OpenAIApiFormat.ANTHROPIC_MESSAGES:
                 headers["x-api-key"] = self._config.api_key.strip()
             else:
-                headers["Authorization"] = (
-                    f"Bearer {self._config.api_key.strip()}"
-                )
+                headers["Authorization"] = f"Bearer {self._config.api_key.strip()}"
         if self._config.api_format is OpenAIApiFormat.ANTHROPIC_MESSAGES:
             headers["anthropic-version"] = "2023-06-01"
-        if self._config.opencode_session_id is not None:
-            headers["x-opencode-session"] = self._config.opencode_session_id
         request = Request(
             self._config.endpoint_url.strip(),
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -160,14 +155,13 @@ class OpenAICompatibleSceneObserver:
         )
         try:
             with urlopen(request, timeout=self._config.timeout_s) as response:
-                response_payload = json.loads(response.read().decode("utf-8"))
+                return json.loads(response.read().decode("utf-8"))
         except HTTPError as exc:
             response_body = exc.read().decode("utf-8", errors="replace").strip()
             detail = f"：{response_body}" if response_body else ""
             raise _ModelRequestError(f"API 返回 HTTP {exc.code}{detail}") from exc
         except URLError as exc:
             raise _ModelRequestError(f"API 连接失败：{exc.reason}") from exc
-        return response_payload
 
 
 def _chat_completions_payload(
@@ -211,7 +205,7 @@ def _responses_payload(
     image_url: str,
 ) -> Mapping[str, Any]:
     """构造 Responses API 多模态请求。"""
-    payload = {
+    return {
         "model": config.model.strip(),
         "input": [
             {
@@ -224,20 +218,14 @@ def _responses_payload(
         ],
         "max_output_tokens": config.max_output_tokens,
     }
-    if config.reasoning_effort is not None:
-        payload["reasoning"] = {
-            "effort": config.reasoning_effort.strip(),
-        }
-    return payload
 
 
 def _anthropic_messages_payload(
     config: OpenAICompatibleConfig,
     prompt: str,
-    image_url: str,
+    image_base64: str,
 ) -> Mapping[str, Any]:
     """构造 Anthropic Messages 多模态请求，并显式关闭 thinking。"""
-    media_type, image_base64 = _image_data_url_parts(image_url)
     return {
         "model": config.model.strip(),
         "max_tokens": config.max_output_tokens,
@@ -247,7 +235,7 @@ def _anthropic_messages_payload(
                 "role": "user",
                 "content": [
                     {"type": "image", "source": {
-                        "type": "base64", "media_type": media_type, "data": image_base64}},
+                        "type": "base64", "media_type": "image/png", "data": image_base64}},
                     {"type": "text", "text": prompt},
                 ],
             }
@@ -262,8 +250,6 @@ def _validate_config(config: OpenAICompatibleConfig) -> None:
         raise ValueError("endpoint_url 必须是完整的 HTTP(S) API 地址")
     if not config.model.strip():
         raise ValueError("model 不能为空")
-    if config.reasoning_effort is not None and config.api_format is not OpenAIApiFormat.RESPONSES:
-        raise ValueError("reasoning_effort 只能用于 Responses API")
     if config.max_output_tokens <= 0:
         raise ValueError("max_output_tokens 必须为正整数")
     if not math.isfinite(config.timeout_s) or config.timeout_s <= 0:
@@ -352,18 +338,7 @@ def _anthropic_messages_text(payload: Any) -> str:
     raise ValueError("Anthropic Messages 回应没有 assistant 文本")
 
 
-def _image_data_url_parts(image_url: str) -> Tuple[str, str]:
-    """把 PNG data URL 拆成 Anthropic image source 所需字段。"""
-    prefix = "data:image/png;base64,"
-    if not image_url.startswith(prefix):
-        raise ValueError("图像必须是 PNG base64 data URL")
-    image_base64 = image_url[len(prefix) :]
-    if not image_base64:
-        raise ValueError("PNG base64 数据不能为空")
-    return "image/png", image_base64
-
-
-def _packed_rgb_to_png_data_url(image: VlmInputImage) -> str:
+def _png_base64(image: PackedImage) -> str:
     """把紧凑 RGB bytes 编码为与 Rerun 中显示完全一致的 PNG。"""
     row_bytes = image.width_px * 3
     if len(image.rgb_bytes) != row_bytes * image.height_px:
@@ -373,27 +348,14 @@ def _packed_rgb_to_png_data_url(image: VlmInputImage) -> str:
         scanlines.append(0)
         start = row * row_bytes
         scanlines.extend(image.rgb_bytes[start : start + row_bytes])
-    return _png_scanlines_to_data_url(
-        image.width_px,
-        image.height_px,
-        scanlines,
-    )
-
-
-def _png_scanlines_to_data_url(
-    width: int,
-    height: int,
-    scanlines: bytearray,
-) -> str:
-    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    header = struct.pack(">IIBBBBB", image.width_px, image.height_px, 8, 2, 0, 0, 0)
     png = (
         b"\x89PNG\r\n\x1a\n"
         + _png_chunk(b"IHDR", header)
-        + _png_chunk(b"IDAT", zlib.compress(bytes(scanlines)))
+        + _png_chunk(b"IDAT", zlib.compress(scanlines))
         + _png_chunk(b"IEND", b"")
     )
-    encoded = base64.b64encode(png).decode("ascii")
-    return f"data:image/png;base64,{encoded}"
+    return base64.b64encode(png).decode("ascii")
 
 
 def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:

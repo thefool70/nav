@@ -98,10 +98,18 @@ def horizontal_camera_view(frame: NavigationFrame) -> Tuple[float, float]:
     """返回相机水平视场中心相对底盘的偏角，以及完整水平 FOV。"""
     if frame.camera_intrinsics is None:
         raise ValueError("缺少相机内参")
-    left, right = horizontal_camera_slopes(frame.camera_intrinsics, _camera_image_width(frame))
+    return horizontal_view_angles(
+        frame.camera_intrinsics, _camera_image_width(frame), frame.camera_extrinsics_in_robot.yaw_rad,
+    )
+
+
+def horizontal_view_angles(
+    intrinsics: CameraIntrinsics, width: int, camera_yaw: float,
+) -> Tuple[float, float]:
+    """视频和导航帧共用同一视场中心，主点偏离图像中心时需补偿左右视角差。"""
+    left, right = horizontal_camera_slopes(intrinsics, width)
     left_extent, right_extent = math.atan(left), math.atan(right)
     intrinsic_center_offset = (left_extent - right_extent) / 2.0
-    camera_yaw = frame.camera_extrinsics_in_robot.yaw_rad
     if not math.isfinite(camera_yaw):
         raise ValueError("相机 yaw 外参必须为有限值")
     return (
@@ -236,7 +244,7 @@ def _camera_image_width(frame: NavigationFrame) -> int:
     image = frame.rgb if frame.rgb is not None else frame.depth
     if image is None:
         raise ValueError("缺少 RGB 或深度图像尺寸")
-    width = len(image[0]) if image else 0
+    width = len(image[0]) if len(image) else 0
     if width < 1:
         raise ValueError("相机图像宽度必须大于零")
     return width
