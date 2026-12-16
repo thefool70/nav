@@ -9,7 +9,7 @@ from typing import Optional, Tuple
 
 from robot_nav.interfaces.geometry import WorldPoint, world_point_to_robot, world_to_nearest_grid_cell
 from robot_nav.interfaces.types import ObstacleMap, Pose2D
-from robot_nav.platforms.hermes.laser_map import LaserSnapshot, RECENT_HIT_WINDOW_S
+from robot_nav.platforms.hermes.laser_map import LaserSnapshot
 
 
 LOOKAHEAD_M = 0.5
@@ -45,19 +45,20 @@ class TranslationMonitor:
         start_s, start_xy = self._poses[0]
         return now_s - start_s, math.dist(start_xy, xy)
 
-    def new_obstacle(self, pose: Pose2D, laser: LaserSnapshot, now_s: float) -> Optional[WorldPoint]:
-        """按本次轮询的实时位姿筛选近期命中，返回车头前最近的新增障碍格心。"""
+    def new_obstacle_cells(
+        self, pose: Pose2D, laser: LaserSnapshot, *, since_s: float,
+    ) -> set[WorldPoint]:
+        """筛出车头前由自由变为占用的格心。复核时把时间下限设为本帧接收时刻。"""
         baseline = self.initial_map
         current = laser.obstacle_map
         if (baseline.frame_id != current.frame_id or baseline.resolution_m != current.resolution_m
                 or baseline.origin.yaw_rad != current.origin.yaw_rad):
-            return None
+            return set()
 
         # 所有命中都转到当前车体系。车头转动时，检测区域随之转动。
-        cutoff = max(self.dispatched_s, now_s - RECENT_HIT_WINDOW_S)
+        cutoff = max(self.dispatched_s, since_s)
         grid = baseline.occupancy
-        nearest = None
-        nearest_m = math.inf
+        hits = set()
         for xy, hit_s in laser.recent_hits:
             if hit_s < cutoff:
                 continue
@@ -67,10 +68,8 @@ class TranslationMonitor:
             row, col = world_to_nearest_grid_cell(xy, baseline)
             if not (0 <= row < len(grid) and 0 <= col < len(grid[0]) and grid[row][col] == 0.0):
                 continue
-            distance_m = math.hypot(forward_m, left_m)
-            if distance_m < nearest_m:
-                nearest, nearest_m = xy, distance_m
-        return nearest
+            hits.add(xy)
+        return hits
 
     def wall_at_obstacle(self, xy: WorldPoint, stopped_pose: Pose2D) -> Optional[Pose2D]:
         """以命中格心为建墙参考点，取离它最近的原路径段方向作墙法向。"""

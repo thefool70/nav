@@ -24,6 +24,7 @@ class LaserSnapshot:
     obstacle_map: ObstacleMap
     received_s: float
     recent_hits: Tuple[Tuple[WorldPoint, float], ...]
+    sequence: int  # 本次建图的发布序号，供停车复核识别被新快照覆盖的中间帧。
 
 
 class HermesLaserMap:
@@ -34,6 +35,7 @@ class HermesLaserMap:
         self._anchor = None
         self._resolution = None
         self._occupancy: Dict[Cell, float] = {}
+        self._sequence = 0
         # 只记录最近命中的时间。扫描穿过该格时立即删除，视野外按时间过期。
         self._hit_times: Dict[Cell, float] = {}
 
@@ -62,7 +64,8 @@ class HermesLaserMap:
             ((self._anchor[0] + col * self._resolution, self._anchor[1] + row * self._resolution), t)
             for (row, col), t in self._hit_times.items()
         )
-        return LaserSnapshot(self._snapshot(geometry, center), received_s, recent_hits)
+        self._sequence += 1
+        return LaserSnapshot(self._snapshot(geometry, center), received_s, recent_hits, self._sequence)
 
     def _integrate_scan(
         self, scan: HermesLaserScan, camera_slopes: Tuple[float, float], received_s: float,

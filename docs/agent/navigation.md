@@ -85,7 +85,7 @@
 | 动作用途与反馈 | 结果证据与后继行为 |
 | --- | --- |
 | 探索或恢复移动，普通失败 | `motion.frontier_rejected`，`rejection_scope=point`，节点变为 `invalidated`，从当前位置重查 |
-| 探索或恢复移动，停滞（包括 Hermes 取消后新增激光障碍已消失） | `motion.stalled_continue`，节点为 `stalled`，不额外屏蔽整片 |
+| 探索或恢复移动，停滞（包括 Hermes 停车后未能确认同一新增障碍格持续命中 2 秒） | `motion.stalled_continue`，节点为 `stalled`，不额外屏蔽整片 |
 | 探索或恢复移动，拒绝路径非空或 `PATH_BLOCKED` | `rejection_scope=region`，保存整片世界边界。核对 `state.blocked_frontier_regions`、`rejected_path_world_xy` 与 `latest_node.execution_reason` |
 | 返回节点失败，或下帧距父节点仍大于 0.25 m | `motion.backtrack_recovered`，跳过栈顶，释放该节点的暂存方向。查 `issue_kind`、`skipped_backtrack_node_id`、`released_frontier_ids`。未到达时另有 `distance_to_parent_m` |
 
