@@ -225,7 +225,7 @@ class RerunVisualizer:
                 "action: status 0=新建, 1=执行中, 3=暂停, 4=结束；\n"
                 "result 在结束时解释：0=成功, -1=失败, -2=取消。\n"
                 "action 是最后一次任务反馈，不代表当前仍有活跃任务；未出现表示尚未采集。\n"
-                "前向深度持续挡路与人工墙通过 Action 日志记录；平台事件不参与该判断。\n\n"
+                "平移停滞、激光新增障碍与人工墙的判断见 Action 日志。\n\n"
                 + json.dumps(self._chassis_status, ensure_ascii=False, indent=2)
             )
             self._log("chassis/status", self._rr.TextDocument(text, media_type="text/plain"))

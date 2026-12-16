@@ -3,17 +3,27 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
-from robot_nav.interfaces.geometry import robot_point_to_world
+from robot_nav.interfaces.geometry import Cell, WorldPoint, robot_point_to_world
 from robot_nav.interfaces.types import CameraExtrinsics, ObstacleMap, Pose2D
 from robot_nav.platforms.hermes.rest_client import HermesExploreMap, HermesLaserScan
 
 
-Cell = Tuple[int, int]
 MAX_FOV_DISTANCE_M = 5.0
+RECENT_HIT_WINDOW_S = 3.0
 # Hermes 外形为 0.465 m × 0.545 m，半对角线向上取整。
 HERMES_CLEARANCE_M = 0.36
+
+
+@dataclass(frozen=True)
+class LaserSnapshot:
+    """原始激光图和仍被占用的近期命中格心。时间统一用导航机的单调接收时刻。"""
+
+    obstacle_map: ObstacleMap
+    received_s: float
+    recent_hits: Tuple[Tuple[WorldPoint, float], ...]
 
 
 class HermesLaserMap:
@@ -24,13 +34,16 @@ class HermesLaserMap:
         self._anchor = None
         self._resolution = None
         self._occupancy: Dict[Cell, float] = {}
+        # 只记录最近命中的时间。扫描穿过该格时立即删除，视野外按时间过期。
+        self._hit_times: Dict[Cell, float] = {}
 
     def update(
         self,
         geometry: HermesExploreMap,
         scan: HermesLaserScan,
         camera_slopes: Optional[Tuple[float, float]],
-    ) -> ObstacleMap:
+        received_s: float,
+    ) -> LaserSnapshot:
         """以首格中心为固定锚点。无相机的底盘预检只返回格网尺寸，所有格保持未知。"""
         half = geometry.resolution_m / 2.0
         center = (geometry.origin_x_m + half, geometry.origin_y_m + half)
@@ -38,11 +51,22 @@ class HermesLaserMap:
             self._anchor = center
             self._resolution = geometry.resolution_m
             self._occupancy.clear()
+            self._hit_times.clear()
+        self._hit_times = {
+            cell: t for cell, t in self._hit_times.items() if received_s - t <= RECENT_HIT_WINDOW_S
+        }
         if camera_slopes is not None:
-            self._integrate_scan(scan, camera_slopes)
-        return self._snapshot(geometry, center)
+            self._integrate_scan(scan, camera_slopes, received_s)
+        # 使用固定格网锚点转世界坐标，扩图后仍能对照下发时的快照。
+        recent_hits = tuple(
+            ((self._anchor[0] + col * self._resolution, self._anchor[1] + row * self._resolution), t)
+            for (row, col), t in self._hit_times.items()
+        )
+        return LaserSnapshot(self._snapshot(geometry, center), received_s, recent_hits)
 
-    def _integrate_scan(self, scan: HermesLaserScan, camera_slopes: Tuple[float, float]) -> None:
+    def _integrate_scan(
+        self, scan: HermesLaserScan, camera_slopes: Tuple[float, float], received_s: float,
+    ) -> None:
         """按扫描时刻的位姿投影格心。雷达与光心有偏移，不能只按激光角度筛整条射线。"""
         mount = self._camera_extrinsics
         camera_x, camera_y = robot_point_to_world((mount.forward_m, mount.left_m), scan.pose)
@@ -79,8 +103,14 @@ class HermesLaserMap:
         for row, col in free | occupied:
             x_m = self._anchor[0] + col * self._resolution
             y_m = self._anchor[1] + row * self._resolution
-            if in_view(x_m, y_m):
-                self._occupancy[row, col] = 1.0 if (row, col) in occupied else 0.0
+            if not in_view(x_m, y_m):
+                continue
+            if (row, col) in occupied:
+                self._occupancy[row, col] = 1.0
+                self._hit_times[row, col] = received_s
+            else:
+                self._occupancy[row, col] = 0.0
+                self._hit_times.pop((row, col), None)
 
     def _snapshot(self, geometry: HermesExploreMap, center: Tuple[float, float]) -> ObstacleMap:
         """数组覆盖底盘格网，并随视场内的激光历史扩展。"""

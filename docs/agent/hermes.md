@@ -116,33 +116,33 @@ cd /home/hri/data_publisher
 ### 世界目标偏移或路径被拒绝
 
 - `pipeline/navigation_loop.py::_send` 按 `ActionConstraint.REQUIRE_KNOWN_PATH` 传递决策地图和 `reference_pose=frame.pose`。`HermesAdapter._send_relative_pose` 用参考位姿还原世界目标与 yaw，最新位姿用于判断剩余位移。对照 `cycle_decision.result.command.target_world_xy`、`hermes_action.message` 中的 `target` 和 `final_pose`。启动前移、扫描转向走普通接口。
-- `motion_executor.py::_monitor_action` 在非终态轮询中先查采集错误与平移阻塞，再读位姿及剩余路径。进度输出节流不影响检查。空路径继续轮询，读取异常走取消流程。路径在 Action 创建后才可用，取消前可能已经移动。
+- `motion_executor.py::_monitor_action` 在非终态轮询中先查采集错误，再读取位姿。平移时依次检查剩余路径、稳定到位和停滞。进度输出节流不影响检查。空路径继续轮询，读取异常走取消流程。路径在 Action 创建后才可用，取消前可能已经移动。
 - `_check_known_space_path` 将当前位置接在底盘返回路径前，先查人工墙净空，再对受约束动作调用 `interfaces/geometry.py::measure_unknown_path_length`。只按选点快照，`None` 和地图外都算未知。每次轮询重新累加所有未知段，超过 `max_unknown_path_m + 1e-9` 才拒绝，默认上限 1.5 m。
-- `grid_intervals` 按格边交点切分路径。沿边时任一侧未知就计一次，仅触格角无长度。墙穿越检查用同一切分规则和初始格网索引，包含负行列号。路径碰到已有墙会触发 `MotionBlockedError`。此时只有在取消确认后检测器还报告 `confirmed_after_retry` 才会新增墙。
+- `grid_intervals` 按格边交点切分路径。沿边时任一侧未知就计一次，仅触格角无长度。墙穿越检查用同一切分规则和初始格网索引，包含负行列号。路径碰到已有墙时取消并报告 `MotionBlockedError`，不新增墙。
 
 ## 人工墙的状态与日志
 
-`adapter.py::_continuous_frame_loop` → `motion_executor.py::observe_frame` → `motion_blockage.py::FrontObstructionDetector.observe`。
-只在 MoveTo 平移激活。采样按帧时间顺序，丢弃非递增时间戳，`_poses` 保留窗口内样本及窗口起点前最近的样本。
-查看 `hermes_action.message` 内的 `phase`、`duration`、`translation`、`heading_change` 和 `samples`。角差仅供诊断。
+- `motion_executor.py::move_to` 为每次平移创建一个 `motion_blockage.py::TranslationMonitor`。选点快照供未知路径检查，下发前的原始激光快照供新增障碍对照。记录首次有长度的路径，后续绕行不改写它。
+- `_monitor_action` 用 REST 位姿和本机单调时间算滑窗首尾净平移。保留窗口起点或此前最近的样本。默认满 3 s 且小于 0.25 m 才查激光，转角不影响净平移。已进入到位保持时优先交接。
+- `laser_map.py::HermesLaserMap` 在同一份占用历史上记录命中接收时刻，按格清除扫空和超过 3 s 的记录。快照用世界格心对齐扩图前后的同一位置。只取下发后、最近 3 s 内命中且下发时为自由的格子。原先未知、图外和已占用的格子都排除。
+- `TranslationMonitor.new_obstacle` 用 `world_point_to_robot` 把近期命中格心转到当前底盘坐标系。只取 `0 < forward_m <= 0.5` 且 `abs(left_m) <= clearance_m`（0.36 m）的新增命中，按距车身中心的直线距离取最近点。无须规划路径，偏离原路仍检测。查 `hermes_action.message` 的 `window`、`translation` 和 `robot_front=clear_of_new_hits`。
 
-| 触发条件 | 执行反馈与更新 |
+| 条件 | 取消与反馈 |
 | --- | --- |
-| 首次停滞 | 从首帧起默认 3 秒净平移 <0.25 m，`_RetryFrontObstructionError` 走取消确认，`move_to` 向原世界目标重发 |
-| 重试阶段 | 固定 3 秒。有效平移达到半径则清空复查窗口、恢复普通检测。仍停滞才有 `confirmed_after_retry`，取消确认后建墙 |
-| 未知路径超限 | 保留 `MotionPathUnknownError`。确认取消后调用 `wall_for_unknown_path(stopped_pose)`，不等停滞重试 |
-| 取消或终态确认失败 | 终止运行，不建墙、不重发 |
+| 仅净位移不足 | 继续监控本次 Action，仍受动作终态和 `action_timeout_s` 约束 |
+| 停滞且车头前方有新增障碍 | `_NewObstacleError` 触发取消。确认终态后以停稳位姿和最新激光复核。仍受阻且可确定墙朝向时建墙，反馈 `PATH_BLOCKED`。检测框内已无证据或无有效规划时抛出 `MotionStalledError`，不建墙 |
+| 未知路径超限 | 直接取消，确认终态后按超限规划的 `first_unknown_entry` 建墙，保留 `MotionPathUnknownError` |
+| 取消或终态确认失败 | 中止运行，不写墙 |
 
-`_commit_front_obstruction` 通过 `HermesAdapter._add_wall` 重新取帧并在组帧锁内写墙。
-近深度只细化墙位置。`front_blockage_distance_m` 默认 0.5 m，采样下限 0.10 m。
-有样本时取障碍物世界坐标中位数，墙放在障碍前 0.15 m 且至少距车 0.60 m。无样本时按目标方向取 0.60 m。
-`VirtualWalls.add_permanent_wall` 用停稳位姿校正净空，沿横向按半格采样，遇未知、占用或图外停止延伸。墙中心在图外或膨胀后覆盖机器人会报错。
+`TranslationMonitor.wall_at_obstacle` 用停稳后选中的命中格心作参考点，只从最近的原路径段取墙法向，法向指向障碍一侧。未知超限时使用入口位置和该段行进方向。
+`_commit_wall` 记录停止位置、建墙参考点、墙法向和新增格数。`adapter.py::_add_wall` 在组帧锁内叠加已有墙并写入。
+`VirtualWalls.add_permanent_wall` 从参考点沿法向后退 0.15 m，沿法向至少与停稳车身中心相隔 0.60 m，并满足车身净空加两格的下限。沿横向按半格采样，遇未知、占用或图外停止延伸。墙中心在图外或膨胀后覆盖机器人会报错。
 同一格网内扩图只换算墙的行列号，激光不能擦除人工墙。`VirtualWalls.apply` 在地图系、分辨率或原点朝向变化时清空墙和净空记录。
 
 ## 执行与退出定位
 
 - 正式运行创建 HermesAdapter 时，`_reset_mapping` 先读激光，若有当前 Action 则取消并等其终态，再调用 `clear_maps_and_start_mapping` 清空底盘全部地图、启用建图并回读模式。之后才创建本地相机或 IPC 订阅器。外部发布器有独立生命周期。
-- `platforms/setup.py::_move_hermes_forward_on_start` 在 `run_navigation` 前直接发命令，默认 1 m，不等待首个完整组合帧。捕获 `MotionStalledError` 或 `RecoverableMotionError` 后从实际位置继续，其余错误终止。
+- `platforms/setup.py::_move_hermes_forward_on_start` 在 `run_navigation` 前直接发命令，默认 1 m。下发前等首张激光快照，有相机时依赖首帧发布视场。捕获 `MotionStalledError` 或 `RecoverableMotionError` 后从实际位置继续，其余错误终止。
 - `motion_executor.py::_check_stable_arrival` 仅对 `status=1` 生效。MoveTo 要先观测到有效平移，位置误差进入到位容差。RotateTo 要进入角度容差，默认 5°。稳定锚点后平移 <2 cm 且转角 <1°，保持 `action_arrival_hold_s`（默认 0.001 s，至少再轮询一次）才能提前交接。
 - `position_tolerance_m` 默认 0.03 m，决定是否下发平移。`action_arrival_position_m` 是提前交接的位置容差。`_check_translation_result` 还会核对实际净平移是否达到 `action_stall_translation_m`，`target_error` 作为日志输出。不能从 MoveTo 成功或交接推断位置误差为零。
 - `action_stall_timeout_s` 默认 1 s，只控制转向无进展。取消成功后若复读角误差已在容差内，可按转向完成处理。`action_poll_interval_s` 默认 0.2 s，`motion_frame_interval_s` 默认 0.5 s。实际检测还受相机和 REST 延迟影响。

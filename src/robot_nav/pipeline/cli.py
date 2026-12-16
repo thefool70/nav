@@ -307,11 +307,6 @@ def _add_hermes_tuning(parser):
     parser.add_argument("--action-arrival-hold-s", type=_positive_float)
     parser.add_argument("--motion-frame-interval-s", type=_positive_float)
     parser.add_argument(
-        "--front-blockage-distance-m",
-        type=_positive_float,
-        help="用于细化人工墙位置的最远近深度，当前默认 0.5 米",
-    )
-    parser.add_argument(
         "--blocked-pose-radius-m",
         type=_positive_float,
         help="判断底盘未脱困的位置半径，当前默认 0.25 米",
@@ -319,7 +314,7 @@ def _add_hermes_tuning(parser):
     parser.add_argument(
         "--blocked-pose-duration-s",
         type=_positive_float,
-        help="首次停滞的净位移窗口，默认 3 秒；重发后复查固定 3 秒，无额外起步等待",
+        help="平移停滞的净位移窗口，默认 3 秒。新增障碍另查最近 3 秒的激光命中",
     )
     parser.add_argument("--position-tolerance-m", type=_positive_float)
     parser.add_argument("--yaw-tolerance-deg", type=_positive_float)

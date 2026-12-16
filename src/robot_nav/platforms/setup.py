@@ -80,7 +80,6 @@ def create_chassis(
         action_arrival_position_m=args.action_arrival_position_m,
         action_arrival_hold_s=args.action_arrival_hold_s,
         max_unknown_path_m=args.max_unknown_path_m,
-        front_blockage_distance_m=args.front_blockage_distance_m,
         blocked_pose_radius_m=args.blocked_pose_radius_m,
         blocked_pose_duration_s=args.blocked_pose_duration_s,
     )

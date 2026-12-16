@@ -33,7 +33,7 @@ class MotionStalledError(RuntimeError):
 
 
 class MotionBlockedError(RecoverableMotionError):
-    """确认路径受阻后持续未恢复平移，动作已取消并确认结束。"""
+    """路径将穿过已有人工墙，或停滞时确认车头前方有新增障碍。上报前确认动作终止。"""
 
 
 class ChassisInterface(Protocol):

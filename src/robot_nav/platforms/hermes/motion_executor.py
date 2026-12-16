@@ -1,4 +1,4 @@
-"""Hermes 运动执行。主线程下发并监控 Action，采集线程仅报告停滞事实。"""
+"""Hermes 运动执行。轮询 Action、位姿和路径，确认任务终止后才写入人工墙。"""
 
 from __future__ import annotations
 
@@ -16,11 +16,10 @@ from robot_nav.interfaces.chassis import (
 from robot_nav.interfaces.geometry import (
     UnknownPathMeasurement, WorldPoint, measure_unknown_path_length, wrap_angle,
 )
-from robot_nav.interfaces.types import NavigationFrame, ObstacleMap, Pose2D
+from robot_nav.interfaces.types import ObstacleMap, Pose2D
 from robot_nav.platforms.hermes.config import HermesConfig, is_finite_number
-from robot_nav.platforms.hermes.motion_blockage import (
-    FrontObstruction, FrontObstructionDetector, FrontObstructionProgress,
-)
+from robot_nav.platforms.hermes.laser_map import LaserSnapshot
+from robot_nav.platforms.hermes.motion_blockage import TranslationMonitor
 from robot_nav.platforms.hermes.rest_client import HermesActionError, HermesRestClient, resolve_action_name
 from robot_nav.recording.timing import TimingSpans, measure_stage
 
@@ -42,22 +41,23 @@ class _ActionArrivedError(RuntimeError):
     """位姿已到达且稳定，交回控制权，由下一 Action 替换当前任务。"""
 
 
-class _RetryFrontObstructionError(RuntimeError):
-    """首次位姿停滞；统一取消确认成功后，由动作入口重发原目标。"""
-
-
 class _ActionStalledError(RuntimeError):
     """活跃 Hermes Action 长时间没有产生有效位姿变化。"""
 
 
+class _NewObstacleError(MotionBlockedError):
+    """车头前方出现新增障碍，取消后需复核。穿过已有人工墙时无需复核。"""
+
+
 class HermesMotionExecutor:
-    """管理正在执行或等待交接的 Action，停止确认后才允许重试和建墙。"""
+    """管理正在执行或等待交接的 Action，停止确认后才允许建墙。"""
 
     def __init__(
         self, config: HermesConfig, client: HermesRestClient, *,
         check_frame_error: Callable[[], None],
         first_wall_crossing: Callable[[Tuple[WorldPoint, ...]], Optional[WorldPoint]],
-        add_wall: Callable[[FrontObstruction, Pose2D], int],
+        read_laser: Callable[[], LaserSnapshot],
+        add_wall: Callable[[Pose2D, Pose2D, ObstacleMap], int],
         report_progress: Callable[[str], None],
         on_motion_plan: Optional[MotionPlanCallback],
     ) -> None:
@@ -65,45 +65,32 @@ class HermesMotionExecutor:
         self._client = client
         self._check_frame_error = check_frame_error
         self._first_wall_crossing = first_wall_crossing
+        self._read_laser = read_laser
         self._add_wall = add_wall
         self._report_action_progress = report_progress
         self._on_motion_plan = on_motion_plan
         # POST 未返回 ID 也可能已被受理，保留待取消标志直到终态或取消确认。
         self.action_pending = False
         self._active_action_id: Optional[int] = None
-        self._front_obstruction_detector = FrontObstructionDetector(
-            maximum_depth_m=config.front_blockage_distance_m,
-            movement_radius_m=config.blocked_pose_radius_m,
-            duration_s=config.blocked_pose_duration_s,
-        )
         action_names = client.get_action_names()
         self._move_to_action = resolve_action_name(action_names, "MoveToAction")
         self._rotate_to_action = resolve_action_name(action_names, "RotateToAction")
 
     def move_to(
-        self, target_world_xy: WorldPoint, known_space_map: Optional[ObstacleMap],
+        self,
+        target_world_xy: WorldPoint,
+        known_space_map: Optional[ObstacleMap],
         dispatch_timings: TimingSpans,
     ) -> None:
-        """首次停滞取消后重发原目标，重发仍受阻才建墙并交回核心恢复。"""
+        """每次只下发一次平移，受阻后由搜索核心决定下一步。"""
         x_m, y_m = target_world_xy
-        options = {"target": {"x": x_m, "y": y_m, "z": 0.0}}
-        retrying = False
-        while True:
-            try:
-                return self._execute_monitored_action(
-                    self._move_to_action, options, target_world_xy=target_world_xy,
-                    known_space_map=known_space_map, dispatch_timings=dispatch_timings,
-                    retrying=retrying,
-                )
-            except _RetryFrontObstructionError:
-                # 此异常只有在下层确认 Action 终止后才能到达这里。
-                retrying = True
-                self._report_action_progress(
-                    "首次位姿停滞，Action 已取消并确认结束；不建墙，向原目标重发一次，"
-                    "重发后 3 秒仍无有效平移才建墙。"
-                )
-            finally:
-                self._front_obstruction_detector.stop_translation()
+        # 选点快照可能早于下发。新增障碍只对照此刻的激光图，已有人工墙单独检查。
+        initial_map = self._read_laser().obstacle_map
+        self._execute_monitored_action(
+            self._move_to_action, {"target": {"x": x_m, "y": y_m, "z": 0.0}},
+            move=TranslationMonitor(target_world_xy, known_space_map, initial_map, time.monotonic()),
+            dispatch_timings=dispatch_timings,
+        )
 
     def rotate_to(self, target_yaw: float, dispatch_timings: TimingSpans) -> None:
         """仅检查转向进展和到位，不启动平移停滞检测。"""
@@ -127,25 +114,18 @@ class HermesMotionExecutor:
         self.action_pending = False
         self._report_motion_plan(None, ())
 
-    def observe_frame(self, frame: NavigationFrame) -> None:
-        """连续采集线程更新窗口，主线程在下次轮询时处理受阻。"""
-        progress = self._front_obstruction_detector.observe(frame)
-        if progress is not None:
-            self._report_front_obstruction_progress(progress)
-
     def _execute_monitored_action(
         self,
         action_name: str,
         options: Mapping[str, Any],
         *,
         dispatch_timings: TimingSpans,
-        target_world_xy: Optional[WorldPoint] = None,
-        known_space_map: Optional[ObstacleMap] = None,
-        retrying: bool = False,
+        move: Optional[TranslationMonitor] = None,
     ) -> None:
         """创建和监控共用取消路径。到位可保留 Action，真正结束后才清除 ID。"""
         action_label = action_name.rsplit(".", 1)[-1]
-        target_yaw = float(options["angle"]) if action_name == self._rotate_to_action else None
+        target_world_xy = move.target_world_xy if move is not None else None
+        target_yaw = float(options["angle"]) if move is None else None
         action_id = None
         self.action_pending = True
         try:
@@ -158,10 +138,6 @@ class HermesMotionExecutor:
             started_s = time.monotonic()
             with measure_stage(dispatch_timings, "motion.monitor_pose"):
                 started_pose = self._client.get_pose()
-            if target_world_xy is not None:
-                self._front_obstruction_detector.start_translation(
-                    target_world_xy, retrying=retrying,
-                )
             monitor_state = _ActionMonitorState(
                 started_s=started_s, last_sample_s=float("-inf"),
                 last_motion_s=started_s, last_motion_pose=started_pose,
@@ -178,7 +154,7 @@ class HermesMotionExecutor:
             def monitor_action(status: int, stage: str) -> Optional[float]:
                 self._monitor_action(
                     action_id, action_label, monitor_state, status, stage,
-                    target_world_xy, known_space_map, target_yaw,
+                    move, target_yaw,
                 )
                 if monitor_state.arrival_since_s is not None:
                     return max(0.0, self.config.action_arrival_hold_s
@@ -213,8 +189,9 @@ class HermesMotionExecutor:
                 self.cancel_active_action()
             except RuntimeError as caught_abort_error:
                 abort_error = caught_abort_error
-            if abort_error is None and isinstance(exc, (MotionBlockedError, MotionPathUnknownError)):
-                self._commit_front_obstruction(unknown_path=isinstance(exc, MotionPathUnknownError))
+            if (abort_error is None and move is not None
+                    and isinstance(exc, (_NewObstacleError, MotionPathUnknownError))):
+                self._commit_wall(move)
 
             if (
                 abort_error is None
@@ -239,9 +216,6 @@ class HermesMotionExecutor:
             )
             if abort_error is not None:
                 raise RuntimeError(detail) from abort_error
-            if isinstance(exc, MotionPathUnknownError):
-                # 保留异常类型以触发整片屏蔽，路径仅用于记录取消原因。
-                raise
             if isinstance(exc, _ActionStalledError):
                 raise MotionStalledError(str(exc)) from exc
             if isinstance(exc, HermesActionError):
@@ -261,19 +235,15 @@ class HermesMotionExecutor:
         state: _ActionMonitorState,
         status: int,
         stage: str,
-        target_world_xy: Optional[WorldPoint],
-        known_space_map: Optional[ObstacleMap],
+        move: Optional[TranslationMonitor],
         target_yaw: Optional[float],
     ) -> None:
         """每次轮询都检查路径、到位与停滞，进度间隔只限制日志输出。"""
         self._check_frame_error()
-        if target_world_xy is not None:
-            self._raise_front_obstruction(action_id)
         pose = self._client.get_pose()
         now = time.monotonic()
-        measurement = None
-        if target_world_xy is not None:
-            measurement = self._check_known_space_path(action_id, target_world_xy, known_space_map, pose)
+        target_world_xy = move.target_world_xy if move is not None else None
+        measurement = self._check_known_space_path(action_id, move, pose) if move is not None else None
         moved_m = math.hypot(
             pose.x_m - state.last_motion_pose.x_m,
             pose.y_m - state.last_motion_pose.y_m,
@@ -290,6 +260,21 @@ class HermesMotionExecutor:
             state.last_motion_s = now
 
         self._check_stable_arrival(state, status, pose, now, target_world_xy, target_yaw)
+        # 先允许已到位的动作交接。仅 MoveTo 检查滑动窗口，摆头不算平移。
+        blockage_detail = ""
+        if move is not None:
+            window_s = self.config.blocked_pose_duration_s
+            duration_s, displacement_m = move.displacement(pose, now, window_s)
+            blockage_detail = f", window={duration_s:.2f}s, translation={displacement_m:.3f}m"
+            if (state.arrival_since_s is None and duration_s >= window_s
+                    and displacement_m < self.config.blocked_pose_radius_m):
+                laser = self._read_laser()
+                if move.new_obstacle(pose, laser, time.monotonic()) is not None:
+                    raise _NewObstacleError(
+                        f"Hermes Action {action_id} 在 {duration_s:.2f}s 内净位移仅 {displacement_m:.3f} m，"
+                        "车头前方有新增激光障碍，取消移动"
+                    )
+                blockage_detail += ", robot_front=clear_of_new_hits"
         still_s = now - state.last_motion_s
         if target_yaw is not None and still_s >= self.config.action_stall_timeout_s:
             raise _ActionStalledError(
@@ -310,7 +295,7 @@ class HermesMotionExecutor:
             f"status={_action_status_text(status)}, "
             f"elapsed={elapsed_s:.1f}s, still={still_s:.1f}s, "
             f"pose=({pose.x_m:.2f}, {pose.y_m:.2f}, "
-            f"{math.degrees(pose.yaw_rad):.1f}°), stage={stage_text}{unknown_detail}"
+            f"{math.degrees(pose.yaw_rad):.1f}°), stage={stage_text}{unknown_detail}{blockage_detail}"
         )
         state.last_sample_s = now
 
@@ -375,19 +360,19 @@ class HermesMotionExecutor:
     def _check_known_space_path(
         self,
         action_id: int,
-        target_world_xy: WorldPoint,
-        obstacle_map: Optional[ObstacleMap],
+        move: TranslationMonitor,
         pose: Pose2D,
     ) -> Optional[UnknownPathMeasurement]:
         """每次轮询独立计算当前位置及剩余路径的未知长度，超过配置上限才取消。"""
         # 检查所需路径读取失败属于系统错误，不能降级为仅隐藏可视化。
         remaining_path = self._client.get_remaining_path()
         if not remaining_path:
-            self._report_motion_plan(target_world_xy, ())
+            self._report_motion_plan(move.target_world_xy, ())
             # 规划尚未发布路径时继续等待，不能据此判定目标不可达。
             return None
         path_world_xy = ((pose.x_m, pose.y_m),) + remaining_path
-        self._report_motion_plan(target_world_xy, path_world_xy)
+        move.observe_path(path_world_xy)
+        self._report_motion_plan(move.target_world_xy, path_world_xy)
         wall_crossing = self._first_wall_crossing(path_world_xy)
         if wall_crossing is not None:
             raise MotionBlockedError(
@@ -395,12 +380,14 @@ class HermesMotionExecutor:
                 f"首次交点 ({wall_crossing[0]:.3f}, {wall_crossing[1]:.3f})，"
                 "取消本次移动"
             )
-        if obstacle_map is None:
+        if move.known_space_map is None:
             return None
-        measurement = measure_unknown_path_length(path_world_xy, obstacle_map)
+        measurement = measure_unknown_path_length(path_world_xy, move.known_space_map)
         limit_m = self.config.max_unknown_path_m
         # 只吸收纳米量级的浮点误差；恰好达到上限时仍允许继续。
         if measurement.unknown_length_m > limit_m + 1e-9:
+            # 绕行可能与首条规划完全不同，封住本次触发超限的路线入口。
+            move.unknown_entry = measurement.first_unknown_entry
             raise MotionPathUnknownError(
                 f"Hermes Action {action_id} 的剩余路径未知长度超限："
                 f"未知区域及地图外累计 {measurement.unknown_length_m:.3f} m，"
@@ -413,39 +400,32 @@ class HermesMotionExecutor:
             )
         return measurement
 
-    def _raise_front_obstruction(self, action_id: int) -> None:
-        """将连续观察到的阻塞移交给统一的动作取消路径。"""
-        obstruction = self._front_obstruction_detector.obstruction
-        if obstruction is None:
-            return
-        if not obstruction.confirmed_after_retry:
-            raise _RetryFrontObstructionError(
-                f"Hermes Action {action_id} 首次位姿停滞 {obstruction.duration_s:.1f}s，取消后重发原目标"
-            )
-        raise MotionBlockedError(
-            f"Hermes Action {action_id} 重试后，底盘与"
-            f" {obstruction.duration_s:.1f}s 前相比，位移不足"
-            f" {self.config.blocked_pose_radius_m:.3f} m（转向不算脱困），"
-            "取消本次移动后建立人工墙"
-        )
-
-    def _commit_front_obstruction(self, *, unknown_path: bool = False) -> None:
-        """取消确认后统一写墙。停滞需重试确认，未知路径超限可直接建墙。"""
-        obstruction = self._front_obstruction_detector.obstruction
-        if not unknown_path and (obstruction is None or not obstruction.confirmed_after_retry):
-            return  # 已有墙穿越或首次停滞不制造新墙。
+    def _commit_wall(self, move: TranslationMonitor) -> None:
+        """超限路线直接封入口。停滞时按停止后的位姿复核车头前方，再确定墙朝向。"""
         stopped_pose = self._client.get_pose()
-        if unknown_path:
-            obstruction = self._front_obstruction_detector.wall_for_unknown_path(stopped_pose)
-        self._front_obstruction_detector.stop_translation()
-        count = self._add_wall(obstruction, stopped_pose)
-        reason = "路径未知长度超限" if unknown_path else f"平移受阻 {obstruction.duration_s:.1f}s"
+        laser = self._read_laser()
+        wall_at = move.unknown_entry
+        if wall_at is not None:
+            reason = "路径未知长度超限"
+        else:
+            obstacle = move.new_obstacle(stopped_pose, laser, time.monotonic())
+            if obstacle is None:
+                reason = "已确认停止，车头前方已无有效新增激光障碍，不建墙"
+                self._report_action_progress(reason)
+                raise MotionStalledError(reason)
+            wall_at = move.wall_at_obstacle(obstacle, stopped_pose)
+            if wall_at is None:
+                reason = "已确认停止，缺少有效规划路径，无法确定墙的朝向，不建墙"
+                self._report_action_progress(reason)
+                raise MotionStalledError(reason)
+            reason = "平移停滞且车头前方有新增激光障碍"
+        count = self._add_wall(wall_at, stopped_pose, laser.obstacle_map)
         self._report_action_progress(
             f"{reason}，Action 已终止；"
-            f"按停止位置 ({stopped_pose.x_m:.3f}, {stopped_pose.y_m:.3f}) 保留净空，"
-            f"候选墙中心=({obstruction.center_world_xy[0]:.3f}, {obstruction.center_world_xy[1]:.3f})，"
-            f"墙法向={math.degrees(obstruction.heading_world_rad):.1f}°；"
-            f"建立永久人工墙，新增 {count} 个原始占用格；深度样本 {obstruction.sample_count}。")
+            f"停止位置=({stopped_pose.x_m:.3f}, {stopped_pose.y_m:.3f})，"
+            f"建墙参考点=({wall_at.x_m:.3f}, {wall_at.y_m:.3f})，"
+            f"墙法向={math.degrees(wall_at.yaw_rad):.1f}°，新增人工墙占用格 {count}。"
+        )
 
     def _read_rotation_error(self, target_yaw: float) -> Tuple[Pose2D, float, float]:
         """读取 RotateToAction 当前朝向与目标朝向的最短角误差。"""
@@ -457,26 +437,6 @@ class HermesMotionExecutor:
             pose,
             target_yaw,
             abs(wrap_angle(target_yaw - pose.yaw_rad)),
-        )
-
-    def _report_front_obstruction_progress(
-        self,
-        progress: FrontObstructionProgress,
-    ) -> None:
-        """每秒记录一次窗口两端位姿差，满窗口后仍持续记录未触发原因。"""
-        depth_detail = (
-            f"{progress.depth_m:.3f} m"
-            if progress.depth_m is not None
-            else (f"前向采样区未检出 ≤{self.config.front_blockage_distance_m:.2f} m "
-                  "连续近障碍（不代表目标深度缺失）")
-        )
-        phase = "重试3秒复查" if progress.retrying else f"普通{self.config.blocked_pose_duration_s:g}秒检测"
-        self._report_action_progress(
-            f"底盘阻塞窗口：phase={phase}，duration={progress.duration_s:.1f}s，"
-            f"depth={depth_detail}，"
-            f"translation={progress.displacement_m:.3f} m，"
-            f"heading_change={math.degrees(progress.heading_change_rad):.1f}°，"
-            f"samples={progress.sample_count}。"
         )
 
     def _report_motion_plan(

@@ -12,6 +12,8 @@ from robot_nav.interfaces.types import ObstacleMap, Pose2D
 
 
 Cell = Tuple[int, int]
+MIN_WALL_DISTANCE_M = 0.60
+WALL_BEFORE_OBSTACLE_M = 0.15
 
 
 class VirtualWalls:
@@ -60,23 +62,21 @@ class VirtualWalls:
     def add_permanent_wall(
         self,
         obstacle_map: ObstacleMap,
-        center_world_xy: Tuple[float, float],
-        forward_heading_rad: float,
+        wall_at: Pose2D,
         robot_pose: Pose2D,
     ) -> int:
-        """在障碍前横向封住当前已知通道，返回新增的原始占用格数。"""
+        """沿路径切线向后退 0.15 m，垂直于该段路径建墙。返回新增的原始占用格数。"""
         if (self._frame_id != obstacle_map.frame_id or self._resolution_m != obstacle_map.resolution_m
                 or self._anchor.yaw_rad != obstacle_map.origin.yaw_rad):
             raise RuntimeError("停稳后格网已改变，无法按原坐标写入人工墙")
-        # 停稳后以当前位姿检查法向距离，连同栅格取整误差一起预留净空。
+        # 车头摆动不影响方向。停稳后按墙法向留出车身净空和栅格取整余量。
+        forward_heading_rad = wall_at.yaw_rad
         forward = (math.cos(forward_heading_rad), math.sin(forward_heading_rad))
-        separation = ((center_world_xy[0] - robot_pose.x_m) * forward[0]
-                      + (center_world_xy[1] - robot_pose.y_m) * forward[1])
-        clearance = obstacle_map.clearance_m + 2 * obstacle_map.resolution_m
-        if separation < clearance:
-            shift = clearance - separation
-            center_world_xy = (center_world_xy[0] + shift * forward[0],
-                               center_world_xy[1] + shift * forward[1])
+        separation = ((wall_at.x_m - robot_pose.x_m) * forward[0]
+                      + (wall_at.y_m - robot_pose.y_m) * forward[1])
+        clearance = max(MIN_WALL_DISTANCE_M, obstacle_map.clearance_m + 2 * obstacle_map.resolution_m)
+        shift = max(-WALL_BEFORE_OBSTACLE_M, clearance - separation)
+        center_world_xy = (wall_at.x_m + shift * forward[0], wall_at.y_m + shift * forward[1])
         center_cell = world_to_nearest_grid_cell(center_world_xy, obstacle_map)
         if not _cell_in_map(center_cell, obstacle_map):
             raise ValueError("人工墙中心落在当前地图外")

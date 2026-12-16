@@ -14,9 +14,8 @@
       "action_arrival_position_m": "按位姿提前确认平移到达的位置误差容差（米）。",
       "action_arrival_hold_s": "满足到达条件后需保持的时长（秒）；实际确认还受轮询间隔影响。",
       "motion_frame_interval_s": "运动中采集导航帧的间隔（秒），不是相机发布帧率。",
-      "front_blockage_distance_m": "用于细化人工墙位置的最远近深度（米）；不参与阻塞触发判断。",
       "blocked_pose_radius_m": "滑动时间窗口两端的净位移门槛（米）；达到该距离就不判阻塞。",
-      "blocked_pose_duration_s": "首次停滞的净位移比较窗口（秒）；无额外起步等待，重试复查固定 3 秒。",
+      "blocked_pose_duration_s": "判断平移停滞的净位移窗口（秒）。新增障碍独立检查最近 3 秒的激光命中。",
       "position_tolerance_m": "判断是否需要下发平移动作的距离容差（米）。",
       "yaw_tolerance_deg": "转向到位及是否需要修正朝向的角度容差（度）。"
     },
@@ -33,7 +32,6 @@
     "action_arrival_position_m": 0.3,
     "action_arrival_hold_s": 0.001,
     "motion_frame_interval_s": 0.5,
-    "front_blockage_distance_m": 0.5,
     "blocked_pose_radius_m": 0.25,
     "blocked_pose_duration_s": 3.0,
     "position_tolerance_m": 0.03,

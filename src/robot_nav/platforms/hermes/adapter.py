@@ -19,8 +19,7 @@ from robot_nav.interfaces.types import (
     RelativePoseCommand,
 )
 from robot_nav.platforms.hermes.config import HermesConfig, is_finite_number, validate_hermes_config
-from robot_nav.platforms.hermes.laser_map import HermesLaserMap
-from robot_nav.platforms.hermes.motion_blockage import FrontObstruction
+from robot_nav.platforms.hermes.laser_map import HermesLaserMap, LaserSnapshot
 from robot_nav.platforms.hermes.motion_executor import HermesMotionExecutor, MotionPlanCallback
 from robot_nav.platforms.hermes.remote.protocol import RgbdPoseCapture
 from robot_nav.platforms.hermes.rest_client import (
@@ -72,9 +71,8 @@ class HermesAdapter:
         self._frame_build_lock = threading.Lock()
         self._map_condition = threading.Condition()
         # 地图线程发布实时激光历史图；相机与激光独立更新，不宣称同时采集。
-        self._latest_map = None
+        self._latest_laser: Optional[LaserSnapshot] = None
         self._camera_slopes: Optional[Tuple[float, float]] = None
-        self._map_updated_s = 0.0
         self._map_thread = None
         self._camera_after_s = 0.0
         self._continuous_frame_stop = threading.Event()
@@ -88,6 +86,7 @@ class HermesAdapter:
         self._motion = HermesMotionExecutor(
             config, self._client,
             check_frame_error=self._raise_continuous_frame_error,
+            read_laser=self._read_laser_snapshot,
             first_wall_crossing=self._first_wall_crossing,
             add_wall=self._add_wall,
             report_progress=self._report_action_progress,
@@ -103,7 +102,7 @@ class HermesAdapter:
                 )
             self._map_thread = threading.Thread(target=self._map_loop, name="hermes-map", daemon=True)
             self._map_thread.start()
-            # 前向挡路检测依赖运动期间连续 RGB-D；是否开启 Rerun 不改变检测行为。
+            # 首帧提供建图视场。运动期间即使关闭 Rerun，也要持续检查采集故障。
             if self._camera is not None:
                 self._continuous_frame_thread = threading.Thread(
                     target=self._continuous_frame_loop, name="hermes-frames", daemon=True)
@@ -242,23 +241,10 @@ class HermesAdapter:
                 with measure_stage(timings, "frame.get_pose"):
                     pose = self._client.get_pose()
             with measure_stage(timings, "frame.map_snapshot"):
-                with self._map_condition:
-                    self._map_condition.wait_for(lambda: (
-                        self._latest_map is not None or self._continuous_frame_error is not None
-                        or self._continuous_frame_stop.is_set()
-                    ))
-                    self._raise_continuous_frame_error()
-                    if self._continuous_frame_stop.is_set():
-                        raise RuntimeError("Hermes 数据采集已关闭")
-                    if time.monotonic() - self._map_updated_s > (
-                        self.config.request_timeout_s + self.config.motion_frame_interval_s
-                    ):
-                        raise RuntimeError("Hermes 地图更新超时")
-                    laser_snapshot = self._latest_map
-                    map_age_s = time.monotonic() - self._map_updated_s
-            timings[-1]["map_age_s"] = map_age_s
+                laser = self._read_laser_snapshot()
+            timings[-1]["map_age_s"] = time.monotonic() - laser.received_s
             with measure_stage(timings, "frame.virtual_walls"):
-                obstacle_map = self._walls.apply(laser_snapshot)
+                obstacle_map = self._walls.apply(laser.obstacle_map)
             timestamp_s = capture.timestamp_s if isinstance(capture, RgbdPoseCapture) else time.monotonic()
         # 相机包和地图快照已固定；RGB-D 转换不改历史图，无需继续占用采集锁。
         with measure_stage(timings, "frame.build"):
@@ -271,6 +257,23 @@ class HermesAdapter:
                 timings=timings,
             )
         return replace(frame, acquisition_timings=tuple(timings))
+
+    def _read_laser_snapshot(self) -> LaserSnapshot:
+        """地图和近期命中来自同次发布。启动前移也要等到有可对照的激光快照。"""
+        with self._map_condition:
+            self._map_condition.wait_for(lambda: (
+                self._latest_laser is not None or self._continuous_frame_error is not None
+                or self._continuous_frame_stop.is_set()
+            ))
+            self._raise_continuous_frame_error()
+            laser = self._latest_laser
+            if laser is None or self._continuous_frame_stop.is_set():
+                raise RuntimeError("Hermes 数据采集已关闭")
+            if time.monotonic() - laser.received_s > (
+                self.config.request_timeout_s + self.config.motion_frame_interval_s
+            ):
+                raise RuntimeError("Hermes 地图更新超时")
+            return laser
 
     def _map_loop(self) -> None:
         """首次取得相机视场后独立积累激光图。无相机预检仅检查接口，跳过占用更新。"""
@@ -287,10 +290,9 @@ class HermesAdapter:
             try:
                 geometry = self._client.get_explore_map()
                 scan = self._client.get_laser_scan()
-                laser_snapshot = laser_map.update(geometry, scan, slopes)
+                laser = laser_map.update(geometry, scan, slopes, received_s=time.monotonic())
                 with self._map_condition:
-                    self._latest_map = laser_snapshot
-                    self._map_updated_s = time.monotonic()
+                    self._latest_laser = laser
                     self._map_condition.notify_all()
             except BaseException as exc:
                 with self._map_condition:
@@ -300,7 +302,7 @@ class HermesAdapter:
             self._continuous_frame_stop.wait(self.config.motion_frame_interval_s)
 
     def _continuous_frame_loop(self) -> None:
-        """持续组帧供挡路检测使用，并在启用时同时交给可视化。"""
+        """持续检查采集是否正常，并在启用时将运动帧交给可视化。"""
         callback = self._on_continuous_frame
         while not self._continuous_frame_stop.is_set():
             try:
@@ -310,7 +312,6 @@ class HermesAdapter:
                     except RuntimeError as exc:
                         self._on_chassis_status("health", {"read_error": str(exc)})
                 frame = self._capture_frame()
-                self._motion.observe_frame(frame)
                 if callback is not None:
                     callback(frame)
             except BaseException as exc:
@@ -403,13 +404,12 @@ class HermesAdapter:
         with self._frame_build_lock:
             return self._walls.first_artificial_wall_crossing(path_world_xy)
 
-    def _add_wall(self, obstruction: FrontObstruction, stopped_pose: Pose2D) -> int:
-        """动作终止后重新组帧，在同一把组帧锁下写入人工墙。"""
-        frame = self._capture_frame()
+    def _add_wall(self, wall_at: Pose2D, stopped_pose: Pose2D, laser_map: ObstacleMap) -> int:
+        """使用停止后复核过的激光快照，叠加已有墙再写入本次横墙。"""
         with self._frame_build_lock:
             return self._walls.add_permanent_wall(
-                frame.obstacle_map,
-                obstruction.center_world_xy, obstruction.heading_world_rad, stopped_pose)
+                self._walls.apply(laser_map), wall_at, stopped_pose,
+            )
 
     def _report_action_progress(self, message: str) -> None:
         """向入口报告底盘 Action 进度；不参与运动控制。"""

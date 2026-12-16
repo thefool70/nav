@@ -20,11 +20,12 @@ WorldPoint = Tuple[float, float]
 
 @dataclass(frozen=True)
 class UnknownPathMeasurement:
-    """同一次路径快照的测量结果；长度单位米，首个未知格仅用于定位。"""
+    """路径长度用米。入口位姿是进入首个未知区的世界坐标与该段路径的朝向。"""
 
     unknown_length_m: float
     total_length_m: float
     first_unknown_cell: Optional[Cell]
+    first_unknown_entry: Optional[Pose2D]
 
 
 def action_command(
@@ -178,7 +179,8 @@ def measure_unknown_path_length(
     unknown_lengths = []
     segment_lengths = []
     first_unknown_cell = None
-    for point in path_world_xy:
+    first_unknown_entry = None
+    for index, point in enumerate(path_world_xy):
         local_x, local_y = world_point_to_robot(point, obstacle_map.origin)
         # origin 是 (0, 0) 格中心；平移半格后可用 floor 定位格子及交叉边界。
         current = (local_x / resolution + 0.5, local_y / resolution + 0.5)
@@ -198,9 +200,17 @@ def measure_unknown_path_length(
                             unknown_lengths.append(length_m * (end_t - start_t))
                             if first_unknown_cell is None:
                                 first_unknown_cell = (row, col)
+                                x, y = path_world_xy[index - 1]
+                                first_unknown_entry = Pose2D(
+                                    x + start_t * (point[0] - x),
+                                    y + start_t * (point[1] - y),
+                                    math.atan2(point[1] - y, point[0] - x),
+                                )
                             break  # 沿格边时同一段最多计入一次。
         previous = current
-    return UnknownPathMeasurement(math.fsum(unknown_lengths), math.fsum(segment_lengths), first_unknown_cell)
+    return UnknownPathMeasurement(
+        math.fsum(unknown_lengths), math.fsum(segment_lengths), first_unknown_cell, first_unknown_entry,
+    )
 
 
 def grid_intervals(

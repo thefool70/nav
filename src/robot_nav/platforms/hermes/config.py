@@ -36,7 +36,6 @@ class HermesConfig:
 
     # 剩余路径约束和受阻检测。
     max_unknown_path_m: float
-    front_blockage_distance_m: float
     blocked_pose_radius_m: float
     blocked_pose_duration_s: float
 
@@ -66,7 +65,6 @@ def validate_hermes_config(config: HermesConfig) -> None:
         "action_arrival_position_m",
         "action_arrival_hold_s",
         "motion_frame_interval_s",
-        "front_blockage_distance_m",
         "blocked_pose_radius_m",
         "blocked_pose_duration_s",
         "position_tolerance_m",
