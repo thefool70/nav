@@ -122,7 +122,8 @@ cd /home/hri/data_publisher
 
 ## 人工墙的状态与日志
 
-- `motion_executor.py::move_to` 下发前检查激光快照可用性。每次平移创建独立的 `motion_blockage.py::TranslationMonitor`，保留选点快照、位姿窗口和第一条有长度的路径。绕行不改写首条路径。
+- `adapter.py::_send_relative_pose` 首次下发平移前读取最新激光图作为 `departure_map`，仅用于人工墙延伸。与选点时检查未知路径的 `known_space_map` 区分开，启动前移也有出发图，但没有选点图。
+- `motion_executor.py::move_to` 为每次下发创建独立的 `motion_blockage.py::TranslationMonitor`，记录位姿窗口和第一条有长度的路径。绕行不改写首条路径。
 - `_monitor_action` 对执行中的平移（`status=1`）用 REST 位姿和本机单调时间算滑窗首尾净平移，转角不计入，暂停清空窗口。默认满 3 s 且小于 0.25 m 时抛出 `_ActionStalledError`，直接取消，不先查激光。已进入到位保持时优先交接。
 - `cancel_active_action` 等待原 ID 进入终态（`status=4`）。平移停滞还需 `_wait_for_stopped_pose` 确认相隔一次轮询的位移和转角均低于动作进展阈值（默认 0.2 s、0.02 m、1°）。等待受 `request_timeout_s` 限制。
 
@@ -133,7 +134,7 @@ cd /home/hri/data_publisher
 | 未知路径超限 | 直接取消，确认终态后按超限规划的 `first_unknown_entry` 建墙，保留 `MotionPathUnknownError` |
 | 取消、终态确认、停稳确认或采集失败 | 中止运行，不写墙、不重发 |
 
-`adapter.py::_send_relative_pose` 仅在第一次 `move_to` 捕获 `UnconfirmedObstacleStall`。重查健康、定位和当前位姿，已在 `position_tolerance_m` 内就跳过平移，仍复核最终朝向。重发保留原世界目标和选点地图，重建位移窗口和首条规划路径。按同一周期的 `hermes_action.message` 对照 `window`、`translation`、`已取消并确认终态`、`停车复核`、`重发一次原目标` 和两个 Action ID。
+`adapter.py::_send_relative_pose` 仅在第一次 `move_to` 捕获 `UnconfirmedObstacleStall`。重查健康、定位和当前位姿，已在 `position_tolerance_m` 内就跳过平移，仍复核最终朝向。重发前检查激光时效，保留原世界目标、选点图和首次出发图，重建位移窗口和首条规划路径。按同一周期的 `hermes_action.message` 对照 `window`、`translation`、`已取消并确认终态`、`停车复核`、`重发一次原目标` 和两个 Action ID。
 
 `motion_executor.py::_confirm_obstacle` 只处理平移停滞。未知路径超限和已有人工墙拦截不进入此流程。
 
@@ -144,7 +145,8 @@ cd /home/hri/data_publisher
 
 `TranslationMonitor.wall_at_obstacle` 用停稳后选中的命中格心作参考点，只从最近的原路径段取墙法向，法向指向障碍一侧。未知超限时使用入口位置和该段行进方向。
 `_commit_wall` 记录停止位置、建墙参考点、墙法向和新增格数。`adapter.py::_add_wall` 在组帧锁内叠加已有墙并写入。
-`VirtualWalls.add_permanent_wall` 从参考点沿法向后退 0.15 m，沿法向至少与停稳车身中心相隔 0.60 m，并满足车身净空加两格的下限。沿横向按半格采样，遇未知、占用或图外停止延伸。中心在图外时返回 `None`，记录跳过原因并保留原动作反馈。已在图内但膨胀后覆盖机器人则报错中止。
+`VirtualWalls.add_permanent_wall` 从参考点沿法向后退 0.15 m，沿法向至少与停稳车身中心相隔 0.60 m，并满足车身净空加两格的下限。墙心在当前图外时返回 `None`，记录跳过原因并保留原动作反馈。已在图内但膨胀后覆盖机器人则报错中止。
+两种墙均从墙心向两侧按半格采样。将当前图原点格心映射到出发图，按行列偏移查 `departure_map.occupancy`，遇未知、占用、任一图外或已有人工墙就停。途中新增的激光占用和净空带不截断墙。写墙和膨胀仍用当前格网。
 同一格网内扩图只换算墙的行列号，激光不能擦除人工墙。`VirtualWalls.apply` 在地图系、分辨率或原点朝向变化时清空墙和净空记录。
 
 ## 执行与退出定位

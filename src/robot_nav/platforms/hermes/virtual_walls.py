@@ -29,9 +29,7 @@ class VirtualWalls:
 
     def apply(self, source: ObstacleMap) -> ObstacleMap:
         """只复制墙所在行，保留原激光快照和已经交付的决策帧。"""
-        if (self._anchor is None or self._frame_id != source.frame_id
-                or self._resolution_m != source.resolution_m
-                or self._anchor.yaw_rad != source.origin.yaw_rad):
+        if not self._same_grid(source):
             self._anchor = source.origin
             self._resolution_m = source.resolution_m
             self._frame_id = source.frame_id
@@ -64,11 +62,12 @@ class VirtualWalls:
         obstacle_map: ObstacleMap,
         wall_at: Pose2D,
         robot_pose: Pose2D,
+        *,
+        departure_map: ObstacleMap,
     ) -> Optional[int]:
-        """垂直于路径建墙。返回新增格数，保留净空后墙中心在图外时返回 None。"""
-        if (self._frame_id != obstacle_map.frame_id or self._resolution_m != obstacle_map.resolution_m
-                or self._anchor.yaw_rad != obstacle_map.origin.yaw_rad):
-            raise RuntimeError("停稳后格网已改变，无法按原坐标写入人工墙")
+        """按当前地图定位墙心并写墙，仅用出发快照判断两侧的激光占用。"""
+        if not self._same_grid(obstacle_map) or not self._same_grid(departure_map):
+            raise RuntimeError("出发后格网已改变，无法按原坐标写入人工墙")
         # 车头摆动不影响方向。停稳后按墙法向留出车身净空和栅格取整余量。
         forward_heading_rad = wall_at.yaw_rad
         forward = (math.cos(forward_heading_rad), math.sin(forward_heading_rad))
@@ -83,9 +82,12 @@ class VirtualWalls:
 
         wall_cells = {center_cell}
         left_heading = forward_heading_rad + math.pi / 2.0
+        # 扩图可能平移行列原点。把当前图的 (0, 0) 格心换算到出发快照，只计算一次偏移。
+        origin_xy = (obstacle_map.origin.x_m, obstacle_map.origin.y_m)
+        row_offset, col_offset = world_to_nearest_grid_cell(origin_xy, departure_map)
         # 靠近角落的斜墙可能长于地图的任意一条边。
         maximum_steps = math.ceil(2 * math.hypot(len(obstacle_map.occupancy), len(obstacle_map.occupancy[0])))
-        # 半格采样避免斜墙在栅格上留下可通行缝隙；遇到已有墙或未知边界即闭合。
+        # 半格采样避免斜墙留下缝隙。已有人工墙依然截断延伸，途中新增的激光散点不截断。
         step_m = obstacle_map.resolution_m * 0.5
         for sign in (-1.0, 1.0):
             previous_cell = center_cell
@@ -99,14 +101,17 @@ class VirtualWalls:
                 if cell == previous_cell:
                     continue
                 previous_cell = cell
-                if not _cell_in_map(cell, obstacle_map):
+                if not _cell_in_map(cell, obstacle_map) or cell in obstacle_map.virtual_walls:
                     break
-                value = obstacle_map.occupancy[cell[0]][cell[1]]
+                row, col = cell[0] + row_offset, cell[1] + col_offset
+                if not _cell_in_map((row, col), departure_map):
+                    break
+                value = departure_map.occupancy[row][col]
                 if value is None or value > 0.5:
                     break
                 wall_cells.add(cell)
 
-        row0, col0 = self._world_to_key((obstacle_map.origin.x_m, obstacle_map.origin.y_m))
+        row0, col0 = self._world_to_key(origin_xy)
         keys = {(row0 + row, col0 + col) for row, col in wall_cells}
         new_count = len(keys - self._walls)
         spans = disk_spans(obstacle_map.resolution_m, obstacle_map.clearance_m)
@@ -143,6 +148,12 @@ class VirtualWalls:
                 return current
             previous, start = current, end
         return None
+
+    def _same_grid(self, grid: ObstacleMap) -> bool:
+        """同一格网允许扩图时原点按整格平移。"""
+        return (self._anchor is not None and self._frame_id == grid.frame_id
+                and self._resolution_m == grid.resolution_m
+                and self._anchor.yaw_rad == grid.origin.yaw_rad)
 
     def _grid_point(self, world_xy: Tuple[float, float]) -> Tuple[float, float]:
         """初始格网的连续 (x, y)，格心在半整数处。"""

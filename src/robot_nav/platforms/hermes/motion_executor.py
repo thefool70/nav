@@ -63,7 +63,7 @@ class HermesMotionExecutor:
         check_frame_error: Callable[[], None],
         first_wall_crossing: Callable[[Tuple[WorldPoint, ...]], Optional[WorldPoint]],
         read_laser: Callable[[Optional[float]], LaserSnapshot],
-        add_wall: Callable[[Pose2D, Pose2D, ObstacleMap], Optional[int]],
+        add_wall: Callable[[Pose2D, Pose2D, ObstacleMap, ObstacleMap], Optional[int]],
         report_progress: Callable[[str], None],
         on_motion_plan: Optional[MotionPlanCallback],
     ) -> None:
@@ -87,14 +87,14 @@ class HermesMotionExecutor:
         target_world_xy: WorldPoint,
         known_space_map: Optional[ObstacleMap],
         dispatch_timings: TimingSpans,
+        *,
+        departure_map: ObstacleMap,
     ) -> None:
         """执行一次平移。重发时重新记录净位移和本次规划路径。"""
         x_m, y_m = target_world_xy
-        # 启动前移也必须等到首张地图，后续下发同样检查采集与快照时效。
-        self._read_laser(None)
         self._execute_monitored_action(
             self._move_to_action, {"target": {"x": x_m, "y": y_m, "z": 0.0}},
-            move=TranslationMonitor(target_world_xy, known_space_map),
+            move=TranslationMonitor(target_world_xy, known_space_map, departure_map),
             dispatch_timings=dispatch_timings,
         )
 
@@ -431,7 +431,7 @@ class HermesMotionExecutor:
                 self._report_action_progress(reason)
                 raise MotionStalledError(reason)
             reason = f"平移停滞且车头前方障碍持续至少 {OBSTACLE_CONFIRMATION_S:g} 秒"
-        count = self._add_wall(wall_at, stopped_pose, laser.obstacle_map)
+        count = self._add_wall(wall_at, stopped_pose, laser.obstacle_map, move.departure_map)
         if count is None:
             self._report_action_progress(f"{reason}，Action 已终止，保留车身净空后墙中心在图外，跳过建墙。")
             return  # 由调用方继续上报原始受阻或未知超限反馈。

@@ -37,10 +37,11 @@ def persistent_obstacle_centers(centers: set[WorldPoint], hits: set[WorldPoint])
 
 @dataclass
 class TranslationMonitor:
-    """选点地图约束未知路径长度。位姿窗口和首条规划只属于本次平移。"""
+    """选点图约束未知路径，首次出发图决定墙的延伸范围。每次平移独立记录位姿和规划。"""
 
     target_world_xy: WorldPoint
     known_space_map: Optional[ObstacleMap]
+    departure_map: ObstacleMap
     original_path: Tuple[WorldPoint, ...] = ()
     # 未知路径超限时保留触发超限的路线入口，确认终止后才写墙。
     unknown_entry: Optional[Pose2D] = None

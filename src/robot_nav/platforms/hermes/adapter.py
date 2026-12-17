@@ -371,19 +371,22 @@ class HermesAdapter:
 
         sent_action = False
         if translation > self.config.position_tolerance_m:
+            # 首次下发前固定建墙用的只读占用图。启动前移没有选点图，也要等到首张激光图。
+            departure_map = self._read_laser_snapshot().obstacle_map
             try:
-                self._motion.move_to(target_xy, known_space_map, dispatch_timings)
+                self._motion.move_to(target_xy, known_space_map, dispatch_timings, departure_map=departure_map)
             except UnconfirmedObstacleStall:
-                # 上一 Action 已确认终止。仅捕获首次停滞，重发仍沿用原世界目标和选点地图。
+                # 上一 Action 已终止。只重发一次，重新检查采集状态，保留首次出发快照。
                 retry_timings = []
                 stopped_pose = self._read_motion_start(retry_timings)
                 remaining_m = math.dist(target_xy, (stopped_pose.x_m, stopped_pose.y_m))
                 if remaining_m > self.config.position_tolerance_m:
+                    self._read_laser_snapshot()
                     self._report_action_progress(
                         "平移停滞，原 Action 已终止，重发一次原目标 "
                         f"({target_xy[0]:.3f}, {target_xy[1]:.3f})，剩余 {remaining_m:.3f} m。"
                     )
-                    self._motion.move_to(target_xy, known_space_map, retry_timings)
+                    self._motion.move_to(target_xy, known_space_map, retry_timings, departure_map=departure_map)
                 else:
                     self._report_action_progress("原 Action 已终止，当前位置已在目标容差内，跳过重发。")
             sent_action = True
@@ -428,11 +431,13 @@ class HermesAdapter:
         with self._frame_build_lock:
             return self._walls.first_artificial_wall_crossing(path_world_xy)
 
-    def _add_wall(self, wall_at: Pose2D, stopped_pose: Pose2D, laser_map: ObstacleMap) -> Optional[int]:
-        """使用停止后复核过的激光快照，叠加已有墙再写入本次横墙。"""
+    def _add_wall(
+        self, wall_at: Pose2D, stopped_pose: Pose2D, laser_map: ObstacleMap, departure_map: ObstacleMap,
+    ) -> Optional[int]:
+        """在当前格网叠加已有墙，沿首次出发时的自由格延伸新墙。"""
         with self._frame_build_lock:
             return self._walls.add_permanent_wall(
-                self._walls.apply(laser_map), wall_at, stopped_pose,
+                self._walls.apply(laser_map), wall_at, stopped_pose, departure_map=departure_map,
             )
 
     def _report_action_progress(self, message: str) -> None:
