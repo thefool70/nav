@@ -1,4 +1,4 @@
-"""历史物体定位：用同一个 YOLOE 实例的框与分割掩码，通过 RGB-D 或障碍射线求位置。
+"""历史物体定位使用拍摄时的检测框、RGB-D 和位姿，深度缺测时查询地图射线。
 
 localize_object 展示完整流程；下方是同一定位任务的深度与坐标计算。
 不选择底盘停靠点、不更新搜索状态；这些决策在 navigation/target_search.py。"""
@@ -38,40 +38,34 @@ class _Estimate:
 def localize_object(
     frame: NavigationFrame, observation: TargetObservation, *, context=None, on_event=None,
 ) -> ObjectLocalization:
-    """复用同帧 YOLOE 掩码测距；无对应掩码或无有效深度时依次尝试框和障碍射线。"""
+    """依次尝试框内深度和沿框中心射线的首个占用格。"""
     if on_event is not None:
         context = context or {}
         started = time.monotonic()
         on_event({"event": "object_localization_started", **context, "pose": asdict(frame.pose),
                   "map_frame_id": frame.obstacle_map.frame_id, "timestamp_s": frame.timestamp_s})
-    bbox_norm, mask = observation.bbox_norm, observation.target_mask
-    reasons = []
-    method = "rgbd"
-    estimate = _estimate_from_depth(frame, bbox_norm, mask)
-    target_source = "yoloe_mask" if mask is not None else "yoloe_bbox"
-    if estimate.target_world_xy is None and mask is not None:
-        reasons.append(estimate.reason)
-        estimate = _estimate_from_depth(frame, bbox_norm)
-        target_source = "yoloe_bbox"
+    bbox_norm = observation.bbox_norm
+    estimate = _estimate_from_depth(frame, bbox_norm)
+    target_source, method = "hot60_bbox", "rgbd"
+    reason = estimate.reason
     if estimate.target_world_xy is None:
-        reasons.append(estimate.reason)
         estimate = _estimate_from_obstacle(frame, bbox_norm)
         target_source, method = "bbox_obstacle", "obstacle_assumption"
-    reasons.append(estimate.reason)
+        reason = f"{reason}; {estimate.reason}"
     result = ObjectLocalization(
         target_world_xy=estimate.target_world_xy,
         source=target_source,
-        sample_count=estimate.sample_count, reason="; ".join(reasons),
+        sample_count=estimate.sample_count, reason=reason,
     )
     if on_event is not None:
         on_event({
             "event": "object_localized", **context, "bbox_norm": bbox_norm,
             "target_world_xy": result.target_world_xy, "target_source": result.source,
             "sample_count": result.sample_count, "reason": result.reason,
-            "localization_method": method, "mask_used": target_source == "yoloe_mask",
+            "localization_method": method,
             "distance_m": estimate.distance_m, "bearing_rad": estimate.bearing_rad,
             "duration_s": time.monotonic() - started,
-            # 仅供 Rerun 画同帧掩码；JSONL 边界排除图像对象。
+            # 仅供 Rerun 画同帧检测框，JSONL 边界排除图像对象。
             "observation_frame": frame, "observation": observation,
         })
     return result
@@ -95,13 +89,11 @@ def _estimate_from_obstacle(frame: NavigationFrame, bbox_norm) -> _Estimate:
     )
 
 
-def _estimate_from_depth(frame: NavigationFrame, bbox_norm, mask=None) -> _Estimate:
+def _estimate_from_depth(frame: NavigationFrame, bbox_norm) -> _Estimate:
     """估计目标在世界坐标系中的位置，距离和方位相对拍摄时的机器人。
 
-    有掩码时只使用掩码像素；否则优先使用目标框中央区域，深度
-    缺失时退回完整目标框。保留所有有限正深度点，不做背景筛选或假定距离回退。
+    优先使用框中央区域，深度缺失时退回完整框。保留所有有限正深度点。
     """
-    # 冻结快照时已验证深度与原图对齐，YOLOE 输出的掩码也匹配原图尺寸。
     depth = frame.depth
     intrinsics = frame.camera_intrinsics
     extrinsics = frame.camera_extrinsics_in_robot
@@ -114,20 +106,10 @@ def _estimate_from_depth(frame: NavigationFrame, bbox_norm, mask=None) -> _Estim
     height, width = len(depth), len(depth[0])
     if not (0.0 <= intrinsics.cx < width and 0.0 <= intrinsics.cy < height):
         return _Estimate("target_calibration_invalid")
-    if mask is not None:
-        pixels = (
-            (row, col) for row, mask_row in enumerate(mask)
-            for col, selected in enumerate(mask_row) if selected
-        )
-        points_base, mask_pixel_count = _depth_points(depth, pixels, intrinsics, extrinsics)
-        if mask_pixel_count == 0:
-            return _Estimate("target_mask_empty")
-    else:
-        points_base = _bbox_depth_points(bbox_norm, depth, intrinsics, extrinsics)
-
+    points_base = _bbox_depth_points(bbox_norm, depth, intrinsics, extrinsics)
     if not points_base:
         return _Estimate("target_depth_points_insufficient")
-    return _estimate_world_target(points_base, frame.pose, used_target_mask=mask is not None)
+    return _estimate_world_target(points_base, frame.pose)
 
 
 def _image_ray_world(frame, bbox_norm):
@@ -201,7 +183,7 @@ def _bbox_depth_points(bbox, depth, intrinsics, camera_extrinsics_in_robot):
     height, width = len(depth), len(depth[0])
     for inset_ratio in (0.15, 0.0):
         rows, columns = _bbox_pixels(bbox, height, width, inset_ratio)
-        points_base, _ = _depth_points(
+        points_base = _depth_points(
             depth, product(rows, columns), intrinsics, camera_extrinsics_in_robot,
         )
         if points_base:
@@ -209,7 +191,7 @@ def _bbox_depth_points(bbox, depth, intrinsics, camera_extrinsics_in_robot):
     return []
 
 
-def _estimate_world_target(points_base, robot_pose_world, used_target_mask):
+def _estimate_world_target(points_base, robot_pose_world):
     """从机器人系点取中位数，转换成世界位置并保留深度来源诊断。"""
     target_forward = float(statistics.median(point[0] for point in points_base))
     target_left = float(statistics.median(point[1] for point in points_base))
@@ -220,7 +202,7 @@ def _estimate_world_target(points_base, robot_pose_world, used_target_mask):
     bearing = math.atan2(target_left, target_forward)
     target_world_xy = robot_point_to_world((target_forward, target_left), robot_pose_world)
     return _Estimate(
-        reason="target_grounded_with_mask" if used_target_mask else "target_grounded",
+        reason="target_grounded",
         target_world_xy=target_world_xy,
         distance_m=distance,
         bearing_rad=bearing,
@@ -233,13 +215,11 @@ def _depth_points(
     pixels: Iterable[Tuple[int, int]],
     intrinsics: CameraIntrinsics,
     extrinsics: CameraExtrinsics,
-) -> Tuple[list[Tuple[float, float]], int]:
-    """把选中像素的有限正深度投影到机器人平面；像素数用于区分空掩码与深度缺测。"""
+) -> list[Tuple[float, float]]:
+    """把选中像素的有限正深度投影到机器人平面。"""
     points_base = []
     cosine, sine = math.cos(extrinsics.yaw_rad), math.sin(extrinsics.yaw_rad)
-    pixel_count = 0
     for row, col in pixels:
-        pixel_count += 1
         raw_depth = depth[row][col]
         if raw_depth is None or not math.isfinite(raw_depth):
             continue
@@ -251,7 +231,7 @@ def _depth_points(
             extrinsics.forward_m + cosine * forward - sine * left,
             extrinsics.left_m + sine * forward + cosine * left,
         ))
-    return points_base, pixel_count
+    return points_base
 
 
 def _bbox_pixels(

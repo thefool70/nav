@@ -48,25 +48,26 @@ python -m robot_nav hermes --preflight-only
 
 ### 正式导航
 
-确认现场允许清图和运动，且模型已就绪后，在终端二选择**一条**命令。
+确认现场允许清图和运动，且[Hot60 权重与环境](#hot60-推理环境)已准备好后，在终端二选择**一条**命令。
 示例关闭启动前移，搜索期间仍会转向和移动。
 
-**找物体**只需 YOLOE，无需启动 Ollama 或提供大模型密钥。
+**找物体**时，机器人识别并靠近目标，停靠后结束。
 
 ```bash
-python -m robot_nav hermes --target "沙发" --object-class sofa \
+python -m robot_nav hermes --search-mode object --target "沙发" \
   --startup-forward-m 0 --max-cycles 100 --enable-motion
 ```
 
-**找场景**还要准备[场景确认服务](#随车本地-qwen35-4b)。首次环视后可能需要等待模型加载。
+**找场景**时，同一个 Hot60 进程先检测关联物体，再对停靠后的环视画面逐张分类。
+下面的“洗手间”接受家用或公共两类。只找公共洗手间可指定 `--target R06`。
 
 ```bash
 python -m robot_nav hermes --search-mode scene --target "洗手间" \
   --startup-forward-m 0 --max-cycles 100 --enable-motion
 ```
 
-常用物体可直接写中文。`--object-class` 指定 YOLOE 实际检测的类别，例如填 `sofa` 就按沙发检测，不会额外核对颜色等限定词。
-场景名需匹配[本地预设](../src/robot_nav/perception/models/yoloe_targets.json)中的别名。暂无预设时会在清图前退出。
+`--target` 可填[类别表](../src/robot_nav/perception/models/targets.json)中的中英文名称或编号。物体任务可用 `--object-class` 单独指定实际检测类别。
+模型只区分类别表里的 60 类物体和 14 类场景。例如餐桌、书桌和茶几都按 `H04` 桌子查找。类别无法匹配时在清图前退出。
 两种任务的成功条件见[算法说明](algorithm.md)，全部选项见 `python -m robot_nav hermes --help`。
 
 ## 查看结果
@@ -82,7 +83,7 @@ python -m robot_nav hermes --search-mode scene --target "洗手间" \
 | `--no-rerun` | 只保留 JSONL 等运行日志，不录制 RRD |
 
 在 **World** 看地图与路径，在 **Map details** 看前沿和选点，在 **Motion details** 看动作反馈。
-在 **YOLOE detections** 查看目标检测，场景任务还可在 **Scene confirmation** 查看环视合图和模型回答。
+在 **Hot60 detections** 查看检测框，在 **Localization box** 核对定位区域。场景任务还可在 **Scene vote** 查看各方向分类和投票结果。
 底图中灰色为未知，白色为自由，黑色为障碍，浅棕为车身净空带，洋红为人工墙。
 正式搜索退出码 0 表示找到目标，3 表示保底停止且未完成，1 表示失败或达到决策周期上限。
 
@@ -107,7 +108,7 @@ SSH 断线时先确认底盘状态和远端进程，不能凭终端断开判断�
 
 ## 准备环境和模型
 
-已有随车部署可跳过安装。新环境从 [README](../README.md#安装入口) 开始。选择对应的设备配置。
+新环境从 [README](../README.md#安装入口) 开始。沿用已有部署时仍需确认推理环境和两份 Hot60 权重。按运行位置选择设备配置。
 
 | 导航运行位置 | `camera_source` | 相机输入 | `base_url` |
 | --- | --- | --- | --- |
@@ -118,27 +119,26 @@ SSH 断线时先确认底盘状态和远端进程，不能凭终端断开判断�
 `remote` 表示订阅发布器，同一台笔记本上的 IPC 也选它。仓库默认 `local`。
 首次部署到随车端可从[随车示例](../configs/hermes.onboard.example.json)创建 `configs/hermes.local.json`。
 已有本机文件时只合并差异。升级要保留 `.venv/`、`data/` 和 `configs/*.local.json`。
+对照[公共配置](../configs/navigation.json)检查本机 `perception` 的键，清理已移除的选项。未知字段会在预检前报错。
 
-YOLOE 在 `--object-python` 指定的环境中运行，随车端使用 `/home/hri/nav/.venv/bin/python`。
-该环境需安装 `ultralytics>=8.4.0` 和 CLIP 分词器。将 [Ultralytics v8.4.0](https://github.com/ultralytics/assets/releases/tag/v8.4.0) 的文本提示模型和编码器放在同一目录，避免选用 `-pf.pt` 权重。
+### Hot60 推理环境
 
-```text
-data/models/yoloe/yoloe-26s-seg.pt
-data/models/yoloe/mobileclip2_b.ts
-```
-
-### 随车本地 Qwen3.5-4B
-
-仅场景搜索需要大模型。随车默认通过 Ollama 使用 `qwen3.5:4b`。
-在启动场景任务前，用 `systemctl --user is-active nav-vlm.service` 查看服务状态。
-若显示 `inactive`，执行 `systemctl --user start nav-vlm.service` 后再次确认。
-每轮环视停稳后才发出一次合图请求。请求失败会中止任务，首次加载时间计入默认 90 秒超时。
-
-若**导航在开发机运行**且要使用随车 Qwen，另开终端转发模型端口并保持连接。
+Hot60 运行在启动导航的机器上。`--object-python` 指定推理解释器，随车配置使用 `/home/hri/nav/.venv/bin/python`。
+新建推理环境时可使用原工程的 Python 3.11 和下列依赖组合。已有环境先核对版本和设备支持，避免直接覆盖。
 
 ```bash
-ssh -N -L 127.0.0.1:11434:127.0.0.1:11434 hri@10.113.45.27
+python -m pip install torch==2.5.1 torchvision==0.20.1 'numpy>=1.24,<2' Pillow
 ```
+
+将 Hot60 v1.1 交接包 `01_模型权重/` 中的两份文件按原名放到项目目录下。权重不随 Git 分发。
+
+```text
+data/models/hot60/hot60_v1p1_best_ema_24.pth
+data/models/hot60/scene_head_v1p1_A_visual20261214.pth
+```
+
+权重放在其他位置时用 `--hot60-model-dir` 指定所在目录。两种任务都在创建设备前校验两份文件的 SHA-256 并加载模型。
+`--object-device` 默认 `cuda`。物体检测门槛 `--detection-confidence` 默认 0.40，视频取最新帧，`--detection-frequency-hz` 默认上限 10 Hz。
 
 ### 相机安装外参
 
@@ -156,7 +156,7 @@ bash deployment/hermes/tunnel.sh
 ```
 
 在开发机运行以下预检。正式导航时保留连接参数，把 `--preflight-only` 替换成上文的任务参数。
-设备隧道不含模型端口，只有场景搜索使用随车 Qwen 时需要另行[转发模型](#随车本地-qwen35-4b)。
+两种任务均使用开发机的 [Hot60 推理环境](#hot60-推理环境)。
 
 ```bash
 python -m robot_nav hermes --camera-source remote \

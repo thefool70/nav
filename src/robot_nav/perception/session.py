@@ -1,7 +1,7 @@
-"""YOLOE 检测与历史线索。后台只处理画面，导航线程接收结果、定位并确认场景。
+"""Hot60 检测与历史线索。后台处理画面，导航线程接收结果、定位并确认场景。
 
 停稳扫描按提交顺序检测，视频仅保留最新输入。每个普通画面最多交付一个实例，
-用同帧掩码与深度定位。只有到达场景线索附近后的环视合图会发给视觉语言模型。
+用同帧检测框与深度定位。停靠后环视的每个方向都用本帧场景预测投票。
 """
 
 from __future__ import annotations
@@ -20,15 +20,14 @@ from robot_nav.interfaces.types import (
     NavigationFrame,
     ObjectLocalization,
     ObservationView,
-    SceneConfirmation,
+    ScenePrediction,
     TargetClue,
     TargetSearchGoal,
     TargetObservation,
 )
-from robot_nav.perception.models.vlm_client import OpenAICompatibleSceneObserver
-from robot_nav.perception.models.yoloe_process import ObjectModelConfig, ObjectModelProcess
+from robot_nav.perception.models.hot60_process import Hot60Closed, Hot60Config, Hot60Process
 from robot_nav.perception.object_localizer import localize_object
-from robot_nav.perception.scene_images import scene_contact_sheet
+from robot_nav.perception.scene_confirmation import SceneVote, vote_scene
 from robot_nav.perception.snapshots import (
     BufferedScanImage,
     CapturedView,
@@ -40,7 +39,7 @@ from robot_nav.perception.snapshots import (
 )
 from robot_nav.recording.timing import measure_stage
 
-# 仅限制大块 RGB-D/掩码；已接纳的扫描和目标线索不会为了给新视频腾位而被逐出。
+# 仅限制大块 RGB-D，已接纳的扫描和目标线索不会为了给新视频腾位而被逐出。
 MAX_SNAPSHOTS = 256
 MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024 * 1024
 MAX_VIDEO_SNAPSHOTS = 64
@@ -51,23 +50,18 @@ REJECTED_OBJECT_RADIUS_M = 0.5
 
 
 class SemanticPerception:
-    """在导航周期之间保留待查视角、YOLOE 线索和场景否决实例。"""
+    """在导航周期之间保留待查视角、物体线索和场景否决实例。"""
 
     def __init__(
         self,
-        goal: TargetSearchGoal,
         *,
-        object_config: ObjectModelConfig,
-        yolo_confidence: float,
-        scene_confidence: float,
-        scene_observer: Optional[OpenAICompatibleSceneObserver],
+        object_config: Hot60Config,
+        classes: Tuple[str, ...],
         on_event: Callable[[Mapping[str, Any]], None],
     ) -> None:
-        self._scene_observer = scene_observer
-        self._scene_confidence = scene_confidence
         self._emit = on_event
         self._condition = threading.Condition()
-        # 扫描图的打包与 YOLO 检测在后台，避免阻塞下一次转向。
+        # 扫描图的打包与推理在后台，避免阻塞下一次转向。
         self._snapshot_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="semantic-snapshot")
         self._closed = False
         self._worker_error: Optional[Exception] = None
@@ -97,20 +91,18 @@ class SemanticPerception:
         self._active_job: Optional[int] = None
         self._background_paused = False
 
-        classes = goal.object_classes or (object_config.class_text or goal.target_text,)
-        self._yolo = ObjectModelProcess(object_config, classes, yolo_confidence)
+        self._model = Hot60Process(object_config, classes)
         try:
-            selection = self._yolo.initialize()
-            self._emit({"event": "yolo_model_selected", **selection})
-            print(f"YOLOE 检测版本：{selection['mode']}；{selection['reason']}；{selection['model_path']}", flush=True)
-            self._worker = threading.Thread(target=self._run_worker, name="yoloe-detection", daemon=True)
+            selection = self._model.initialize()
+            self._emit({"event": "hot60_model_selected", **selection})
+            print(f"Hot60 检测阈值 {object_config.confidence:g}，视频上限 {object_config.frequency_hz:g} Hz，"
+                  f"模型目录 {object_config.model_dir}，日志 {self._model.log_path}", flush=True)
+            self._worker = threading.Thread(target=self._run_worker, name="hot60-detection", daemon=True)
             self._worker.start()
         except BaseException:
-            self._yolo.close()
+            self._model.close()
             self._snapshot_worker.shutdown(wait=True)
             raise
-        print(f"YOLOE 检测阈值 {yolo_confidence:g}，视频上限 {object_config.frequency_hz:g} Hz，"
-              f"日志：{self._yolo.log_path}", flush=True)
 
     def begin_cycle(self, frame: NavigationFrame) -> Tuple[ObservationView, ...]:
         """只接收同地图的结果。扫描成功即算已查，视频只能提供线索。"""
@@ -128,12 +120,16 @@ class SemanticPerception:
         views = []
         for job_id, map_id, coverage, snapshot in completed:
             clue_ids = ()
-            observation = snapshot.yolo_observations[0] if snapshot is not None else None
+            observation = None
             same_map = map_id == frame.obstacle_map.frame_id
             if same_map and coverage is not None:
                 views.append(coverage)
             if same_map and snapshot is not None:
-                clue_ids = self._accept_clue(job_id, snapshot, frame)
+                # 只有接收时才有当前地图。优先跳过已否决的实例，再选本帧唯一线索。
+                observation = next((item for item in snapshot.observations
+                                    if not self._is_rejected(snapshot, item, frame)), None)
+                if observation is not None:
+                    clue_ids = self._accept_clue(job_id, snapshot, observation)
             if snapshot is not None and not clue_ids:
                 with self._condition:
                     self._snapshots.pop(job_id)
@@ -215,17 +211,15 @@ class SemanticPerception:
             raise RuntimeError(f"目标线索 {clue.clue_id} 缺少内存快照")
         if view.map_frame_id != frame.obstacle_map.frame_id:
             return ObjectLocalization(reason="历史图像与当前地图坐标系不同，继续下一条线索。")
-        # 线索与掩码始终来自同一个 YOLOE 实例，无需再按框重叠度配对。
-        observation = view.yolo_observations[0]
+        observation = view.observations[0]
         context = {
             "clue_id": clue.clue_id, "job_id": clue.job_id,
             "class_text": clue.class_text,
             "source": "object_snapshot",
-            "detector_source": "yoloe",
-            "yolo_confidence": observation.confidence,
+            "detector_source": "hot60",
+            "confidence": observation.confidence,
             "robot_pose": asdict(frame.pose),
             "map_timestamp_s": frame.timestamp_s,
-            "mask_available": observation.target_mask is not None,
         }
         return localize_object(clue_frame(view, frame), observation, context=context, on_event=self._emit)
 
@@ -240,45 +234,42 @@ class SemanticPerception:
                 "semantic_clues_waiting": len(self._clues),
                 "semantic_background_paused": self._background_paused,
                 "semantic_received_jobs": tuple(self._received_jobs),
-                "yolo_video_frames": self._video_frames,
-                "yolo_video_backlog": int(self._latest_video_frame is not None),
-                "yolo_video_frequency_hz": 1 / self._video_interval_s,
-                "yolo_video_received": self._video_received,
-                "yolo_video_replaced": self._video_replaced,
-                "yolo_video_admission_skipped": self._video_admission_skipped,
+                "hot60_video_frames": self._video_frames,
+                "hot60_video_backlog": int(self._latest_video_frame is not None),
+                "hot60_video_frequency_hz": 1 / self._video_interval_s,
+                "hot60_video_received": self._video_received,
+                "hot60_video_replaced": self._video_replaced,
+                "hot60_video_admission_skipped": self._video_admission_skipped,
             }
 
     def capture_scene_view(self, frame: NavigationFrame, index: int) -> CapturedView:
-        """停稳后的环视快照；与普通任务共用模型，直接采集以避开暂停队列。"""
+        """环视时直接请求同一个模型，绕开暂停的普通队列。保留同帧场景和关联物体。"""
         image = buffer_scan_image(frame)
         offset, fov = horizontal_camera_view(frame)
         coverage = ObservationView(frame.pose, frame.pose.yaw_rad + offset, fov, frame.timestamp_s)
+        observations, scene = self._model.infer(image)
         view = CapturedView(image, coverage, frame.obstacle_map.frame_id,
             freeze_depth(frame.depth, image.width_px, image.height_px), source="scene",
-            yolo_observations=self._yolo.detect(image))
+            observations=observations, scene=scene)
         self._emit({"event": "scene_view", "image": image,
                     **view_trace(view, index),
+                    "scene_label": scene.label, "scene_confidence": scene.confidence,
                     "objects": tuple({"class_text": item.class_text, "bbox_norm": item.bbox_norm,
-                                      "confidence": item.confidence} for item in view.yolo_observations)})
+                                      "confidence": item.confidence} for item in observations)})
         return view
 
-    def confirm_scene(self, views, goal: TargetSearchGoal, clue: TargetClue) -> SceneConfirmation:
-        """每次停靠后的环视只发一次合图请求。"""
-        if self._scene_observer is None:
-            raise RuntimeError("场景确认缺少视觉语言模型")
-        return self._scene_observer.confirm_scene(scene_contact_sheet(views), goal.target_text, trace_context={
-            "source": "scene_confirmation", "clue_id": clue.clue_id,
-            "views": tuple(view_trace(view, index) for index, view in enumerate(views, 1)),
-        })
-
-    def scene_confirmed(self, analysis: SceneConfirmation) -> bool:
-        return bool(analysis.found and analysis.confidence >= self._scene_confidence)
+    def confirm_scene(self, views, goal: TargetSearchGoal, clue: TargetClue) -> SceneVote:
+        """整圈拍完再汇总。转向失败时丢弃本轮结果，不跨轮累计。"""
+        vote = vote_scene((view.scene.label for view in views), goal.scene_ids)
+        self._emit({"event": "scene_vote", "target": goal.target_text, "scene_ids": goal.scene_ids,
+                    "clue_id": clue.clue_id, "view_count": len(views), **asdict(vote)})
+        return vote
 
     def check_scene_snapshot_budget(self, views) -> None:
         """环视与暂停队列共用已有图像预算，不为尾处理另开一份 2 GiB 缓存。"""
         with self._condition:
             ordinary = tuple(self._snapshots.values())
-            reserved = sum(_reserved_bytes(view) for view in ordinary)
+            reserved = sum(snapshot_bytes(view) for view in ordinary)
             if (len(ordinary) + len(views) > MAX_SNAPSHOTS
                     or reserved + sum(snapshot_bytes(view) for view in views) > MAX_SNAPSHOT_BYTES):
                 raise RuntimeError("环视与已有队列图像超过现有快照预算")
@@ -287,7 +278,7 @@ class SemanticPerception:
         """保存环视入镜实例位置，并清掉队列中对应线索；新结果交付时继续过滤。"""
         unresolved = []
         for view in views:
-            for item in view.yolo_observations:
+            for item in view.observations:
                 location = localize_object(clue_frame(view, frame), item).target_world_xy
                 if location is None:
                     unresolved.append({"class_text": item.class_text, "bbox_norm": item.bbox_norm,
@@ -301,7 +292,9 @@ class SemanticPerception:
         excluded = []
         remaining = deque()
         for clue in self._clues:
-            if self._is_rejected_clue(clue, frame):
+            with self._condition:
+                view = self._snapshots[clue.job_id]
+            if self._is_rejected(view, view.observations[0], frame):
                 excluded.append(clue.clue_id)
                 with self._condition:
                     self._snapshots.pop(clue.job_id, None)
@@ -322,7 +315,7 @@ class SemanticPerception:
             self._raise_worker_error()
 
     def close(self) -> None:
-        """停止接纳新帧，唤醒等待线程并关闭 YOLOE 进程，最后释放快照。"""
+        """停止接纳新帧，唤醒等待线程并关闭 Hot60 进程，最后释放快照。"""
         with self._condition:
             if self._closed:
                 return
@@ -333,7 +326,7 @@ class SemanticPerception:
             self._jobs.clear()
             self._latest_video_frame = None
             self._condition.notify_all()
-        self._yolo.close()
+        self._model.close()
         self._snapshot_worker.shutdown(wait=True)
         self._worker.join()
         with self._condition:
@@ -352,9 +345,9 @@ class SemanticPerception:
         self.close()
 
     def _accept_clue(
-        self, job_id: int, snapshot: CapturedView, frame: NavigationFrame,
+        self, job_id: int, snapshot: CapturedView, selected: TargetObservation,
     ) -> Tuple[str, ...]:
-        """扫描和视频可能命中同一帧。只处理首次命中，已否决的实例不再入队。"""
+        """扫描和视频可能命中同一帧。只保留首次接纳的实例，不重复交付。"""
         view = snapshot.coverage
         key = snapshot.map_frame_id, view.timestamp_s
         if key in self._clue_keys:
@@ -362,27 +355,25 @@ class SemanticPerception:
         self._clue_keys.add(key)
         clue = TargetClue(
             f"semantic:{job_id}:1", view.pose, view.timestamp_s, snapshot.map_frame_id,
-            job_id=job_id, class_text=snapshot.yolo_observations[0].class_text,
+            job_id=job_id, class_text=selected.class_text,
         )
-        if self._is_rejected_clue(clue, frame):
-            return ()
+        if len(snapshot.observations) > 1:
+            with self._condition:
+                self._snapshots[job_id] = replace(snapshot, observations=(selected,))
         self._clues.append(clue)
         return (clue.clue_id,)
 
-    def _is_rejected_clue(self, clue: TargetClue, frame: NavigationFrame) -> bool:
+    def _is_rejected(self, view: CapturedView, item: TargetObservation, frame: NavigationFrame) -> bool:
+        """只有同地图、同类出现过被否决实例时，才额外估计候选的位置。"""
         candidates = [xy for map_id, name, xy in self._rejected_objects
-                      if map_id == clue.map_frame_id and name == clue.class_text]
-        if not candidates:
+                      if map_id == view.map_frame_id and name == item.class_text]
+        if not candidates or view.map_frame_id != frame.obstacle_map.frame_id:
             return False
-        with self._condition:
-            view = self._snapshots.get(clue.job_id)
-        if view is None or view.map_frame_id != frame.obstacle_map.frame_id:
-            return False
-        location = localize_object(clue_frame(view, frame), view.yolo_observations[0]).target_world_xy
+        location = localize_object(clue_frame(view, frame), item).target_world_xy
         return location is not None and any(math.dist(location, xy) <= REJECTED_OBJECT_RADIUS_M for xy in candidates)
 
     def _detection_loop(self):
-        """单个 YOLOE 进程串行推理。优先处理停稳扫描，视频只取最近一帧。"""
+        """单个 Hot60 进程串行推理。优先处理停稳扫描，视频只取最近一帧。"""
         next_video_s = 0.0
         while True:
             with self._condition:
@@ -409,8 +400,8 @@ class SemanticPerception:
                 del frame
             else:
                 self._emit({"event": "started", "job_id": job_id})
-                observations = self._yolo.detect(view.image)
-                self._publish_result(job_id, view, observations[0] if observations else None)
+                observations, scene = self._model.infer(view.image)
+                self._publish_result(job_id, view, observations, scene)
                 del view, observations
 
     def _detect_video_frame(self, rgb, depth_m, intrinsics, pose, timestamp_s,
@@ -418,7 +409,7 @@ class SemanticPerception:
         """只有命中且尚未接纳过的视角才复制深度，处理目标期间不新增视频线索。"""
         image = BufferedScanImage(rgb.shape[1], rgb.shape[0], rgb.tobytes(), intrinsics, extrinsics)
         started = time.monotonic()
-        observations = self._yolo.detect(image)
+        observations, scene = self._model.infer(image)
         self._video_frames += 1
         best = observations[0] if observations else None
         duration_s = time.monotonic() - started
@@ -432,14 +423,14 @@ class SemanticPerception:
                 job_id = self._enqueue_snapshot(captured)
                 if job_id is not None:
                     self._video_vantages.add(key)
-                    self._publish_result(job_id, captured, best)
+                    self._publish_result(job_id, captured, observations, scene)
         # 先发布命中，再记录耗时，避免日志/可视化延迟阻塞高分交付。
-        self._emit({"event": "yolo_frame", "timestamp_s": timestamp_s,
+        self._emit({"event": "hot60_frame", "timestamp_s": timestamp_s,
                     "frame_count": self._video_frames, "duration_s": duration_s,
                     "queue_wait_s": started - queued_s, "backlog": int(self._latest_video_frame is not None),
                     "received": self._video_received, "replaced": self._video_replaced,
-                    "yolo_confidence": best.confidence if best is not None else 0.0,
-                    "bbox_norm": best.bbox_norm if best is not None else None, "found": best is not None})
+                    "scene_label": scene.label, "scene_confidence": scene.confidence,
+                    **_detection_details(best)})
 
     def _prepare_scan(self, frame, coverage):
         """打包线程不等待模型，以便尽早释放地图和原始帧。"""
@@ -469,8 +460,8 @@ class SemanticPerception:
             if self._closed or (video and self._background_paused):
                 return None
             full = (len(self._snapshots) >= MAX_SNAPSHOTS or
-                    sum(_reserved_bytes(item) for item in self._snapshots.values()) +
-                    _reserved_bytes(view) > MAX_SNAPSHOT_BYTES)
+                    sum(snapshot_bytes(item) for item in self._snapshots.values()) +
+                    snapshot_bytes(view) > MAX_SNAPSHOT_BYTES)
             if video and (full or sum(item.source == "video" for item in self._snapshots.values())
                           >= MAX_VIDEO_SNAPSHOTS):
                 self._video_admission_skipped += 1
@@ -497,27 +488,34 @@ class SemanticPerception:
                     self._condition.notify_all()
         return job_id
 
-    def _publish_result(self, job_id: int, view: CapturedView, best: Optional[TargetObservation]):
-        """YOLOE 已按置信度降序排列。普通扫描和视频都只保存最佳实例及其掩码。"""
+    def _publish_result(
+        self, job_id: int, view: CapturedView, observations: Tuple[TargetObservation, ...], scene: ScenePrediction,
+    ) -> None:
+        """同帧候选共用一张图，接收时按历史否决记录筛选。普通帧的场景只记日志。"""
+        best = observations[0] if observations else None
         with self._condition:
             if self._closed:
                 return
             if best is None:
                 self._snapshots.pop(job_id)
             else:
-                self._snapshots[job_id] = replace(view, yolo_observations=(best,))
+                self._snapshots[job_id] = replace(view, observations=observations)
             self._active_job = None
             self._finished += 1
             self._completed.append((job_id, view.map_frame_id))
             ready_s = time.monotonic()
             self._condition.notify_all()
         self._emit({"event": "completed", "job_id": job_id, "detection": _detection_details(best),
+                    "scene_label": scene.label, "scene_confidence": scene.confidence,
                     "ready_monotonic_s": ready_s})
 
     def _run_worker(self) -> None:
         """推理失败传回主线程，不把失败视为扫描完成。"""
         try:
             self._detection_loop()
+        except Hot60Closed:
+            # close() 中断了在途推理，这帧没有完成，不登记扫描覆盖。
+            return
         except Exception as exc:
             traceback.print_exc()
             with self._condition:
@@ -531,17 +529,12 @@ class SemanticPerception:
             raise self._worker_error
 
 
-def _reserved_bytes(view: CapturedView) -> int:
-    # 每张普通图像只留一个实例。按像素预留 RGB 3 字节、深度 4 字节、掩码 1 字节。
-    return view.image.width_px * view.image.height_px * 8
-
-
 def _detection_details(item: Optional[TargetObservation]) -> Mapping[str, Any]:
-    """只记录识别数据，不将像素掩码复制进队列日志。"""
-    return {"found": item is not None, "source": "yoloe",
+    """扫描和视频共用的单帧目标检测记录。"""
+    return {"found": item is not None, "source": "hot60",
             "bbox_norm": item.bbox_norm if item else None,
             "class_text": item.class_text if item else "",
-            "yolo_confidence": item.confidence if item else 0.0}
+            "confidence": item.confidence if item else 0.0}
 
 
 def _vantage_key(map_id, pose):

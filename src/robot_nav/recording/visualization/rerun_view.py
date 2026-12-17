@@ -29,9 +29,7 @@ from robot_nav.interfaces.types import (
     NavigationResult,
     ObstacleMap,
     SearchDirectionState,
-    TargetObservation,
 )
-from robot_nav.perception.scene_confirmation import VlmInteraction
 from robot_nav.recording.visualization.panels import (
     BBOX_RGB,
     ascii_only,
@@ -39,10 +37,9 @@ from robot_nav.recording.visualization.panels import (
     load_panel_font,
     motion_status_text,
     render_status_image,
-    render_vlm_interaction_card,
     status_lines,
 )
-from robot_nav.recording.visualization.perception_trace import PerceptionTrace, job_path, request_path
+from robot_nav.recording.visualization.perception_trace import PerceptionTrace, job_path, scene_text
 from robot_nav.recording.visualization.semantic_world import SemanticWorldNodes
 from robot_nav.recording.visualization.view_geometry import (
     dashed_line_segments,
@@ -65,8 +62,6 @@ TRAJECTORY_RGB = (0, 120, 255)
 COMMAND_RGB = (255, 140, 0)
 MOTION_TARGET_RGB = (255, 70, 70)
 MOTION_PATH_RGB = (190, 90, 255)
-YOLOE_MASK_RGB = (255, 60, 180)
-YOLOE_MASK_ALPHA = 0.38
 MAP_FRONTIER_RGB = (0, 220, 100)
 SELECTED_FRONTIER_RGB = (255, 210, 0)
 OBSERVATION_NODE_RGB = (245, 245, 245)
@@ -251,29 +246,6 @@ class RerunVisualizer:
             if self._last_frame is not None:
                 self._log_motion_plan_on_map(self._last_frame, *self._motion_plan)
 
-    def log_vlm_interaction(
-        self,
-        interaction: VlmInteraction,
-    ) -> None:
-        """完整卡片按真实到达时刻记录，简表和归档通过请求编号关联。"""
-        with self._log_lock:
-            self._begin_sample()
-            self._trace.record_interaction(interaction, self._sample_index)
-            path = request_path(interaction.interaction_id)
-            if interaction.parsed_result is None:
-                self._log(path + "/input", self._rr.Image(interaction.image.rgb_array()))
-            text, image = render_vlm_interaction_card(self._panel_font, interaction)
-            if image is None:
-                card = self._rr.TextDocument(ascii_only(text), media_type="text/plain")
-            else:
-                card = self._rr.Image(image)
-            self._log("model/interaction", card)
-            self._log(path, card)
-            self._log(path + "/text", self._rr.TextDocument(text, media_type="text/plain"))
-            self._log_perception_overview()
-            if interaction.parsed_result is not None and self._last_frame is not None and self._last_result is not None:
-                self._log_motion_status(self._last_frame, self._last_result)
-
     def log_semantic_queue_event(self, event: Mapping[str, Any]) -> None:
         """按真实到达时间记录检测任务、定位结果与停靠后的各方向画面。"""
         with self._log_lock:
@@ -281,11 +253,19 @@ class RerunVisualizer:
             job_ids = self._trace.record_queue_event(event, self._sample_index)
             self._world_nodes.record_queue_event(event)
             name = event["event"]
-            if name == "scene_view":
-                self._log(f"model/scene/views/V{event['view_id']}", self._rr.Image(event["image"].rgb_array()))
+            if name in ("scene_view", "scene_vote"):
+                if name == "scene_view":
+                    self._log(
+                        f"model/scene/views/V{event['view_id']}",
+                        self._rr.Image(event["image"].rgb_array()),
+                        self._rr.AnyValues(scene=scene_text(event), capture_time_s=event["timestamp_s"]),
+                    )
+                self._log("model/scene/summary", self._rr.TextDocument(
+                    self._trace.record_scene_event(event), media_type="text/markdown",
+                ))
             elif name in ("object_localization_started", "object_localized"):
                 if name == "object_localized":
-                    self._log_yoloe_result(event["observation_frame"], event["observation"])
+                    self._log_localization_box(event)
                 self._object_progress = {
                     key: value for key, value in event.items()
                     if key not in ("observation_frame", "observation")
@@ -334,7 +314,7 @@ class RerunVisualizer:
                 self._log_motion_plan_on_map(frame, *self._motion_plan)
 
     def _log_sensor_frame(self, frame: NavigationFrame) -> None:
-        """决策帧和运动帧共用实时画面。检测框与掩码留在对应的历史图像上。"""
+        """决策帧和运动帧共用实时画面。检测框留在对应的历史图像上。"""
         rgb, depth = frame.rgb, frame.depth
         if rgb is None or len(rgb) == 0 or len(rgb[0]) == 0:
             self._log("camera/rgb", self._rr.Clear(recursive=True))
@@ -422,7 +402,7 @@ class RerunVisualizer:
         """显示历史画面定位结果，不沿用上一条运动命令。"""
         event = self._object_progress
         phase = "localizing_object"
-        method = event.get("target_source", "YOLOE")
+        method = event.get("target_source", "Hot60")
         stage = "finished" if event["event"] == "object_localized" else "starting"
         elapsed = event.get("duration_s", 0.0)
         pose = event["robot_pose"]
@@ -450,30 +430,15 @@ class RerunVisualizer:
         else:
             self._log("navigation/status", self._rr.Image(render_status_image(self._panel_font, lines)))
 
-    def _log_yoloe_result(self, frame: NavigationFrame, observation: TargetObservation) -> None:
-        """定位事件携带拍摄时的原图和同一实例，保留最近成功的分割叠图。"""
-        lines = [
-            f"YOLOE {observation.class_text} / confidence {observation.confidence:.3f}",
-            f"capture: {frame.timestamp_s:.3f}s",
-        ]
-        if observation.target_mask is None:
-            lines.append("mask: unavailable")
-        else:
-            image = np.asarray(frame.rgb, dtype=np.uint8)
-            mask = np.asarray(observation.target_mask, dtype=bool)
-            if mask.shape != image.shape[:2]:
-                lines.append(f"mask: size mismatch {mask.shape} vs RGB {image.shape[:2]}")
-            elif not np.any(mask):
-                lines.append("mask: empty")
-            else:
-                result_image = _overlay_target_mask(image, mask)
-                _draw_bbox_outline(result_image, observation.bbox_norm, BBOX_RGB)
-                lines.extend((
-                    f"mask: {mask.shape[1]}x{mask.shape[0]}, foreground {np.count_nonzero(mask)} px",
-                    "display: magenta YOLOE mask, green detector box",
-                ))
-                self._log("model/yoloe/latest_success", self._rr.Image(result_image))
-        self._log("model/yoloe/status", self._rr.TextDocument("\n".join(lines), media_type="text/plain"))
+    def _log_localization_box(self, event: Mapping[str, Any]) -> None:
+        """在拍摄时的 RGB 副本上标出定位框，便于与实时画面对照。"""
+        frame, observation = event["observation_frame"], event["observation"]
+        image = np.array(frame.rgb, dtype=np.uint8, copy=True)
+        _draw_bbox_outline(image, observation.bbox_norm, BBOX_RGB)
+        self._log("model/hot60/localization", self._rr.Image(image), self._rr.AnyValues(
+            job_id=event["job_id"], capture_time_s=frame.timestamp_s, source=event["target_source"],
+            class_text=observation.class_text, confidence=observation.confidence,
+        ))
 
     def _log_occupancy_map(self, frame: NavigationFrame) -> None:
         """世界视图和地图详情共用占用与净空底图，详情额外标出前沿轮廓。"""
@@ -868,18 +833,18 @@ def _send_default_blueprint(
         rrb.TextDocumentView(origin="/chassis/status", name="Chassis"),
         panel_view(origin="/navigation/status", name="Status"),
         rrb.Spatial2DView(
-            origin="/model/yoloe/latest_success",
-            name="YOLOE mask",
+            origin="/model/hot60/localization",
+            name="Localization box",
         ),
         rrb.TextDocumentView(origin="/model/perception/summary", name="Perception"),
-        *([panel_view(origin="/model/interaction", name="Scene confirmation")] if scene_search else []),
+        *([rrb.TextDocumentView(origin="/model/scene/summary", name="Scene vote")] if scene_search else []),
         rrb.Spatial2DView(origin="/camera/depth", name="Depth"),
         active_tab=0,
         name="Debug",
     )
     sidebar = rrb.Vertical(
         rrb.Tabs(
-            rrb.Spatial2DView(origin="/observations/focus", name="YOLOE detections"),
+            rrb.Spatial2DView(origin="/observations/focus", name="Hot60 detections"),
             rrb.Spatial2DView(origin="/camera/rgb", name="Live camera"),
             active_tab=0,
         ),
@@ -906,24 +871,12 @@ def _send_default_blueprint(
         rr.send_blueprint(blueprint, recording=recording)
 
 
-def _overlay_target_mask(image: np.ndarray, mask_array: np.ndarray) -> np.ndarray:
-    """在副本上标出 YOLOE 掩码，保留原始 RGB。"""
-    overlay = image.copy()
-    foreground = overlay[mask_array].astype(np.float32)
-    mask_color = np.asarray(YOLOE_MASK_RGB, dtype=np.float32)
-    overlay[mask_array] = np.rint(
-        foreground * (1.0 - YOLOE_MASK_ALPHA)
-        + mask_color * YOLOE_MASK_ALPHA
-    ).astype(np.uint8)
-    return overlay
-
-
 def _draw_bbox_outline(
     image: np.ndarray,
     bbox_norm: Tuple[float, float, float, float],
     color: Tuple[int, int, int],
 ) -> None:
-    """在独立 YOLOE 结果图上直接画检测框，避免依赖视图叠加设置。"""
+    """在图像上直接画检测框，避免依赖视图叠加设置。"""
     height, width = image.shape[:2]
     x_min, y_min, x_max, y_max = bbox_norm
     left = max(0, min(width - 1, int(math.floor(x_min * width))))

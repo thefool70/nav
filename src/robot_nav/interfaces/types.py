@@ -17,8 +17,6 @@ from robot_nav.interfaces.clearance import clearance_mask as build_clearance_mas
 Grid = Sequence[Sequence[Optional[float]]]
 # 深度图：单位为米，None 表示该像素无有效深度。
 DepthImage = Sequence[Sequence[Optional[float]]]
-# 目标掩码：True 表示像素属于目标，尺寸应与 RGB/对齐深度一致。
-MaskImage = Sequence[Sequence[bool]]
 # 单像素 RGB 三元组，取值 0-255。
 RGB = Tuple[int, int, int]
 # RGB 图像：外层为行（y），内层为列（x）。
@@ -130,28 +128,27 @@ class TargetSearchGoal:
 
     target_text: str
     search_mode: SearchMode = SearchMode.OBJECT
-    # 场景搜索预设的线索物体清单，物体搜索时为空。
+    # Hot60 的规范类别名。物体任务为指定类别，场景任务为相关物体清单。
     object_classes: Tuple[str, ...] = ()
+    # 一个场景目标可接受多个标签，例如卫生间对应 R05 和 R06。物体任务为空。
+    scene_ids: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class TargetObservation:
-    """一个 YOLOE 实例，归一化 xyxy 框和可选掩码均对应拍摄时的原图。"""
+    """Hot60 检出的物体。归一化 xyxy 框对应拍摄时的原图。"""
 
     bbox_norm: Tuple[float, float, float, float]
     class_text: str
     confidence: float
-    target_mask: Optional[MaskImage] = None
 
 
 @dataclass(frozen=True)
-class SceneConfirmation:
-    """停靠后对环视合图的场景判断。found=None 表示未取得有效结果。"""
+class ScenePrediction:
+    """当前画面的场景预测。R01 至 R14 为已知场景，U00 表示无法判断。"""
 
-    found: Optional[bool]
-    confidence: float = 0.0
-    error: str = ""
-    interaction_id: Optional[int] = None
+    label: str
+    confidence: float
 
 
 @dataclass(frozen=True)
@@ -168,7 +165,7 @@ class TargetClue:
 
 @dataclass(frozen=True)
 class ObjectLocalization:
-    """地图系物体位置。source 区分掩码、检测框深度与占用图射线估计。"""
+    """地图系物体位置。source 区分检测框深度与占用图射线估计。"""
 
     target_world_xy: Optional[Tuple[float, float]] = None
     source: str = ""
@@ -190,7 +187,7 @@ class ObjectApproachState:
 
 @dataclass(frozen=True)
 class ObservationView:
-    """实际采集的水平视角。进入 observed_views 后才代表 YOLOE 已完成检测。
+    """实际采集的水平视角。进入 observed_views 后才代表 Hot60 已完成检测。
 
     map_visible_world_xy 保存地图视线可见点，用于原地复用覆盖。
     visible_world_xy 再剔除无法用深度确认可见的点，用于跨位置复用。坐标单位米。
@@ -311,7 +308,7 @@ class SearchState:
     scan_observation_points: Tuple[Tuple[float, float], ...] = ()
     scan_local_point_count: int = 0  # 扣除可复用覆盖之前的可见边界点数
 
-    # 只有 YOLOE 已完成的扫描才算已检查。待处理视角临时防止重复拍摄。
+    # 只有完成检测的扫描才算已检查。待处理视角临时防止重复拍摄。
     observed_views: Tuple[ObservationView, ...] = ()
     pending_observation_views: Tuple[ObservationView, ...] = ()
     pending_semantic_jobs: int = 0  # 含打包、在途、待领取结果和未消费线索

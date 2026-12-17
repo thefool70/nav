@@ -10,9 +10,9 @@
 
 | 最后可见的输出 | 下一步检查 |
 | --- | --- |
-| 只有渲染后端 | `pipeline/cli.py` 合并参数，`__main__.py` 仅为需要凭据的场景任务读取密钥，`pipeline/launch.py::_build_run_logger` 创建 JSONL。先看终端异常和日志路径。 |
-| 有“详细运行日志” | 查 `data/run_logs/habitat-*.jsonl` 中 `run_start.configuration` 的 `config_files`、`no_rerun`、`rerun_viewer`。只有启用 Web 时才应看到 Viewer 地址。 |
-| 有 Viewer 地址 | `recording/visualization/rerun_view.py` 仍要发送布局。场景清单已在创建 Viewer 前解析，随后 `_build_perception` 配置可选场景客户端并启动 YOLOE。 |
+| 只有渲染后端 | `pipeline/cli.py` 合并参数，`pipeline/launch.py::_build_run_logger` 创建 JSONL。先看终端异常和日志路径。 |
+| 有“详细运行日志” | 查 `data/run_logs/habitat-*.jsonl` 中 `run_start.configuration` 的 `config_files`、`target`、`search_mode`、`no_rerun`、`rerun_viewer`。`resolve_goal` 在创建 Viewer 前解析物体和场景。只有启用 Web 时才应看到 Viewer 地址。 |
+| 有 Viewer 地址 | `recording/visualization/rerun_view.py` 仍要发送布局，随后 `_build_perception` 启动 Hot60。两份权重必须匹配，成功后可查 `hot60_model_selected`。 |
 | 感知已就绪 | `platforms/setup.py::create_chassis` 才创建 Habitat、加载场景和 navmesh。仿真跳过真机启动前移，进入公共 `pipeline/navigation_loop.py`。 |
 
 ## WSL2 为什么回退 CPU 或 EGL 初始化失败？
@@ -23,13 +23,13 @@
 - 文件缺失时核对 `/dev/dxg`、`/usr/bin/eglinfo`、`/usr/lib/dri/d3d12_dri.so`、`/usr/lib/wsl/lib/` 的 D3D12 与 DXCore、脚本同级 `egl-wsl-gpu.json`。沙箱可能隐藏 `/dev/dxg`，宿主 CUDA 可用性需另行判断。
 - 文件齐全时有两关。系统 `eglinfo -B -p surfaceless` 成功后，conda Python 还须能调用 `eglGetDisplay(None)` 和 `eglInitialize`。检查 WSLg、Windows 驱动和 `GPU_PRELOAD` 预载的 Arch Mesa/GLVND/DRM，避免 conda RPATH 引入旧库。
 - `cpu` 路径依赖 `$CONDA_PREFIX/lib/libLLVM.so.22.1`、`lib/dri/` 和 `share/glvnd/egl_vendor.d/50_mesa.json`。后两项也在同一环境内。
-- `--gpu-device-id` 只传给 Habitat-Sim，WSL Mesa 默认 `-1`。启动脚本用 `HABITAT_RENDERER` 选 EGL 后端，YOLOE 用 `--object-device` 选计算设备，默认 `cuda`。
+- `--gpu-device-id` 只传给 Habitat-Sim，WSL Mesa 默认 `-1`。启动脚本用 `HABITAT_RENDERER` 选 EGL 后端，Hot60 用 `--object-device` 选计算设备，默认 `cuda`。
 
 ## 仿真能启动，正式搜索为何失败？
 
-- 两种模式都需要 YOLOE。只有场景任务会在停靠环视后使用大模型，回环地址和凭据匹配见 [场景确认排错](perception.md)。使用随车 Qwen 时检查 11434 端口转发是否仍在。
-- 从 `run_start.configuration.object_python` 核实 YOLOE 解释器。`pipeline/cli.py::_default_object_python` 依次查同级 `robot-nav/bin/python`、`~/micromamba/envs/robot-nav/bin/python`，都不存在才用当前解释器。可用 `--object-python` 指定。
-- `perception/models/yoloe_process.py::_start_process` 移除 `LD_PRELOAD`、`LD_LIBRARY_PATH`、`PYTHONHOME`，将 `PYTHONPATH` 指向源码目录。导入失败看 `data/run_logs/semantic-*/models/yoloe.log`。
+- 两种模式都需要 [Hot60 推理环境](../hermes.md#hot60-推理环境)。从 `run_start.configuration.hot60_model_dir` 确认权重目录，场景投票使用各方向的单帧结果，详见[感知排错](perception.md)。
+- 从 `run_start.configuration.object_python` 核实推理解释器。`pipeline/cli.py::_default_object_python` 依次查同级 `robot-nav/bin/python`、`~/micromamba/envs/robot-nav/bin/python`，都不存在才用当前解释器。建议用 `--object-python` 指向 Python 3.11 推理环境，避免与 Habitat 的 Python 3.9 依赖混用。
+- `perception/models/hot60_process.py::_start_process` 移除 `LD_PRELOAD`、`LD_LIBRARY_PATH`、`PYTHONHOME`，将 `PYTHONPATH` 指向源码目录。导入失败看 `data/run_logs/semantic-*/models/hot60.log`。
 - 切回 Hermes 时，基础环境使用 Python 3.11，RealSense 二进制扩展须匹配解释器。`deployment/hermes/run.sh` 只准备 USB 和库路径。
 
 ## 场景加载失败或相同种子无法复现

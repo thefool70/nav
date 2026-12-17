@@ -1,4 +1,4 @@
-"""内存快照：固定同帧 RGB-D、位姿、标定和 YOLOE 结果；队列负责持有与释放。"""
+"""内存快照固定同帧 RGB-D、位姿、标定和 Hot60 结果，由队列持有与释放。"""
 
 from __future__ import annotations
 
@@ -13,29 +13,24 @@ from robot_nav.interfaces.types import (
     CameraIntrinsics,
     NavigationFrame,
     ObservationView,
+    ScenePrediction,
     TargetObservation,
 )
 
 
 @dataclass(frozen=True)
-class PackedImage:
-    """按行紧凑存储的 RGB 图像，供检测、场景合图和可视化共用。"""
+class BufferedScanImage:
+    """按行存储同帧 RGB 和标定。拍摄位姿与时间由 CapturedView.coverage 保存。"""
 
     width_px: int
     height_px: int
     rgb_bytes: bytes
+    intrinsics: CameraIntrinsics
+    camera_extrinsics_in_robot: CameraExtrinsics
 
     def rgb_array(self) -> np.ndarray:
         """返回共享原始字节的只读 H×W×3 视图。"""
         return np.frombuffer(self.rgb_bytes, dtype=np.uint8).reshape(self.height_px, self.width_px, 3)
-
-
-@dataclass(frozen=True)
-class BufferedScanImage(PackedImage):
-    """采集图保留同帧标定，拍摄位姿与时间由 CapturedView.coverage 保存。"""
-
-    intrinsics: CameraIntrinsics
-    camera_extrinsics_in_robot: CameraExtrinsics
 
 
 @dataclass(frozen=True)
@@ -47,7 +42,8 @@ class CapturedView:
     map_frame_id: str
     depth: Optional[np.ndarray] = None
     source: str = "scan"
-    yolo_observations: Tuple[TargetObservation, ...] = ()
+    observations: Tuple[TargetObservation, ...] = ()
+    scene: Optional[ScenePrediction] = None
 
 
 def buffer_scan_image(frame: NavigationFrame) -> BufferedScanImage:
@@ -76,9 +72,7 @@ def freeze_depth(depth, width: int, height: int) -> Optional[np.ndarray]:
 
 def snapshot_bytes(view: CapturedView) -> int:
     """供队列限制图像内存；不包含小型元数据和 Python 对象开销。"""
-    return (len(view.image.rgb_bytes) + (view.depth.nbytes if view.depth is not None else 0)
-            + sum(item.target_mask.nbytes for item in view.yolo_observations
-                  if item.target_mask is not None))
+    return len(view.image.rgb_bytes) + (view.depth.nbytes if view.depth is not None else 0)
 
 
 def clue_frame(view: CapturedView, current: NavigationFrame) -> NavigationFrame:

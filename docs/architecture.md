@@ -5,15 +5,15 @@ Hermes 真机和 Habitat 仿真共用这套搜索逻辑。真机上，项目选�
 
 ## 算法如何分层
 
-地图决定探索顺序，YOLOE 从视频和扫描图中寻找目标。物体搜索在停靠后结束，场景搜索再做一次环视确认。
+地图决定探索顺序。视频、停稳扫描和到场环视共用一个 Hot60 进程。每次推理共享一份图像特征，分别输出物体框和场景类别。
 
 ```mermaid
 flowchart TD
     frame["环境观测 · 位姿、地图、RGB-D"]
     frame --> space["空间判断 · 可达区域与前沿"]
-    frame --> vision["YOLOE · 物体框与掩码"]
+    frame --> vision["Hot60 · 物体检测与场景分类"]
     space --> decide{"按任务选择行为"}
-    vision -.->|已返回的结果| decide
+    vision -.->|与任务相关的物体线索| decide
     history["搜索历史"] --> decide
     decide -->|探索| explore["规划扫描朝向、探索点或回退点"]
     decide -->|处理线索| approach["定位物体、选择停靠点"]
@@ -21,8 +21,8 @@ flowchart TD
     approach --> motion
     motion -->|下一帧| frame
     motion -->|执行反馈| history
-    motion -->|场景任务停靠并环视后| confirm["视觉大模型 · 确认是否进入场景"]
-    confirm -->|未确认时继续搜索| decide
+    vision -->|仅停靠环视时的逐向分类| confirm["场景投票"]
+    confirm -->|确认后结束，否则继续搜索| decide
 ```
 
 图中展开了需要运动的分支。导航还可以原地等待、结束搜索，或先请求补充感知。
@@ -30,7 +30,7 @@ flowchart TD
 | 层次 | 要回答的问题 | 主要实现 |
 | --- | --- | --- |
 | 环境观测 | 机器人在哪，周围有什么？ | [Hermes 适配器](../src/robot_nav/platforms/hermes/adapter.py) 或 [Habitat 适配器](../src/robot_nav/platforms/habitat/adapter.py) 提供统一导航帧 |
-| 环境理解 | 哪些地方可达，画面中有目标吗？ | [前沿提取](../src/robot_nav/navigation/frontiers.py) 计算可达自由区与未知区的交界，[YOLOE](../src/robot_nav/perception/models/yoloe.py) 检测目标并分割轮廓 |
+| 环境理解 | 哪些地方可达，画面中有目标吗？ | [前沿提取](../src/robot_nav/navigation/frontiers.py) 计算可达自由区与未知区的交界，[Hot60](../src/robot_nav/perception/models/hot60/model.py) 检测物体并判断场景 |
 | 行为决策 | 继续探索，还是先处理目标？ | [导航入口](../src/robot_nav/navigation/navigator.py) 先处理当前线索和剩余历史线索，再考虑探索 |
 | 动作规划 | 朝哪看，往哪走，停在哪里？ | [扫描](../src/robot_nav/navigation/scan.py) 选朝向，[探索](../src/robot_nav/navigation/exploration.py) 选前沿或回退点，[目标搜索](../src/robot_nav/navigation/target_search.py) 选停靠位姿 |
 | 执行与反馈 | 动作完成了吗，失败后怎么办？ | [真机执行器](../src/robot_nav/platforms/hermes/motion_executor.py) 监控运动并报告结果，导航根据动作用途决定如何恢复 |
@@ -71,10 +71,10 @@ flowchart TD
 
 ## 跟着机器人找厨房
 
-1. **在岔口选路。** 从[厨房预设](../src/robot_nav/perception/models/yoloe_targets.json)取出冰箱、燃气灶、水槽和微波炉。机器人扫描左右两边，按前沿跨度和路径长度选路。若先选左边，就记下右边供回退时使用。
-2. **移动中看到冰箱。** 假设 YOLOE 高置信度检出冰箱，感知模块就保留这张图、同帧深度和拍摄位姿。当前动作返回后，运行循环在下一周期领取这条线索。
+1. **在岔口选路。** [厨房预设](../src/robot_nav/perception/models/targets.json)列出冰箱、灶台、油烟机等线索。机器人扫描左右两边，按前沿跨度和路径长度选路。若先选左边，就记下右边供回退时使用。
+2. **移动中看到冰箱。** Hot60 检出冰箱，感知模块保留检测框、同帧深度和拍摄位姿。当前动作返回后，运行循环在下一周期领取线索。途中拍到的厨房画面不计入到场投票。
 3. **从新位置接近冰箱。** 运行循环先让底盘停稳。感知用[拍摄时的观测定位](../src/robot_nav/perception/object_localizer.py)，导航用**当前地图**选择停靠点。如果有人挡路导致 Hermes 停滞，底盘先取消动作。停稳后人已走开，就重发一次原停靠点。若同一处持续受阻，按首次出发时的通道范围建墙，再交回导航换点。
-4. **确认是否进入厨房。** 如果任务是找冰箱，停靠并朝向它就完成了。找厨房还要环视，停稳后才把合图交给大模型。若模型明确否决，排除环视中 YOLOE 检出且能定位的具体实例，继续搜索。若没能取得有效判断，则中止运行。
+4. **环视确认厨房。** 找冰箱到此就完成了。找厨房时，[运行循环](../src/robot_nav/pipeline/navigation_loop.py)让底盘分方向拍照，感知模块逐张分类。转回原朝向并停稳后，按[本轮投票](algorithm.md#发现线索后怎样接近)决定结束或继续搜索。
 
 ## 谁维护哪些数据
 
@@ -119,6 +119,6 @@ Hermes 自身负责全方向 SLAM。上层借用底盘地图的原点、分辨�
 ## 启动与退出
 
 - 只读预检直接读取设备状态和一帧数据，跳过模型、导航循环与清图。
-- 正式运行先准备日志、可视化和 YOLOE，再[创建设备或仿真环境](../src/robot_nav/platforms/setup.py)。场景任务先校验本地清单并配置确认客户端，启动时不请求大模型。
+- 正式运行先解析任务类别，准备日志和可视化。推理进程校验 Hot60 检测与场景权重、预热两个分支后，再[创建设备或仿真环境](../src/robot_nav/platforms/setup.py)。
 - Hermes 会先取消已有任务、清空底盘地图并启用建图，然后连接相机。默认在取得首张激光快照后前移 1 m，再进入搜索循环。
 - 退出时先处理残留动作并关闭设备采集，再释放感知资源、结束日志。随车的外部相机发布器独立运行，详见 [Hermes 使用说明](hermes.md)。

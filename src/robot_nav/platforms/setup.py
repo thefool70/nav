@@ -85,7 +85,7 @@ def create_chassis(
     )
     return HermesAdapter(
         config,
-        # 较低频率的导航帧供可视化；YOLOE 另从相机每个 RGB-D 包接收输入。
+        # 较低频率的导航帧供可视化，感知单独接收相机的每个 RGB-D 包。
         on_continuous_frame=on_motion_frame,
         camera_factory=_camera_factory(args),
         on_action_progress=on_action_progress,

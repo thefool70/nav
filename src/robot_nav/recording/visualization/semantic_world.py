@@ -1,4 +1,4 @@
-"""World 中的 YOLOE 拍摄位置、检测结果和线索处理进度。"""
+"""World 中的 Hot60 拍摄位置、检测结果和线索处理进度。"""
 
 from __future__ import annotations
 
@@ -90,8 +90,8 @@ class SemanticWorldNodes:
             for clue_id in item["clue_ids"]:
                 self._clues[clue_id] = job_id
             # 被去重或排除的检测没有可执行线索，迟到的 completed 也不能把它标回目标。
-            if item["found"] and not item["clue_ids"]:
-                self._set_state(job_id, "checked", "Detection received without a new clue")
+            if not item["clue_ids"]:
+                self._set_state(job_id, "checked", "No new clue")
             self._dirty.add(job_id)
         if "failed_clue_id" in details:
             self._set_state(self._clues.get(details["failed_clue_id"]), "failed", details.get("reason", ""))
@@ -164,7 +164,7 @@ class SemanticWorldNodes:
             [point], colors=[color], radii=0.075, labels=[f"J{job_id}/V1"],
             show_labels=state in ("running", "localizing"),
         ), self._rr.AnyValues(
-            status=state, detection=detection_text(job.get("detection")), navigation=node["navigation"],
+            status=state, detection=detection_text(job), navigation=node["navigation"],
             capture=f"({pose['x_m']:.2f}, {pose['y_m']:.2f}) m / {math.degrees(pose['yaw_rad']):.1f} deg",
             capture_time_s=node["timestamp_s"], source=node["source"],
             reason=node["reason"], target_position=node["target_position"], target_source=node["target_source"],
@@ -213,14 +213,14 @@ class SemanticWorldNodes:
                 [position], colors=[NODE_COLORS[state]], radii=self._rr.Radius.ui_points(radius),
                 labels=[label], show_labels=focus or bool(nearby.get(key)), draw_order=40,
             ), self._rr.AnyValues(
-                status=state, detection=detection_text(node["job"].get("detection")),
+                status=state, detection=detection_text(node["job"]),
                 nearby_jobs=", ".join(f"J{other}" for other in nearby.get(key, ())) or "none",
             ))
 
     def _index_text(self, nodes):
         queued = sum(node["state"] == "queued" for node in nodes.values())
         lines = [f"**{len(nodes)} captures | {queued} queued**", "",
-                 "| Capture | State | YOLOE | Image |", "| --- | --- | --- | --- |"]
+                 "| Capture | State | Hot60 | Image |", "| --- | --- | --- | --- |"]
         rows = sorted(nodes.items(), key=lambda item: (
             0 if item[0] == self._focus else 1 if item[1]["state"] == "queued" else 2,
             item[1]["timestamp_s"] * (1 if item[1]["state"] == "queued" else -1),
@@ -228,7 +228,7 @@ class SemanticWorldNodes:
         for key, node in rows:
             state = f"**{node['state']}**" if key == self._focus else node["state"]
             lines.append(f"| [J{key}](recording://world/jobs/J{key:06d}) | {state} | "
-                         f"{detection_text(node['job'].get('detection'))} | "
+                         f"{detection_text(node['job'])} | "
                          f"[view](recording://{node['path']}) [raw](recording://{node['path']}/rgb) |")
         lines.extend(["", NODE_LEGEND, "", "World +N: nearby captures. Click a link to preview in Selection."])
         return "\n".join(lines)

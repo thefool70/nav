@@ -1,7 +1,7 @@
 # Habitat 仿真
 
 Habitat-Sim 提供室内场景、RGB-D 图像和可行走区域。仿真和真机共用[搜索算法](algorithm.md)。
-两种任务均使用 YOLOE。只有场景任务在停靠环视后需要视觉大模型。
+两种任务共用 Hot60。找物体在停靠后结束，找场景还要环视并对各方向的分类结果投票。
 
 ## 安装与场景
 
@@ -32,25 +32,24 @@ micromamba env update -n robot-nav-habitat -f deployment/habitat/environment.yml
 
 ### 搜索物体或场景
 
-1. 按[模型安装说明](hermes.md#准备环境和模型)准备 YOLOE 环境，将 `yoloe-26s-seg.pt` 和 `mobileclip2_b.ts` 放到 `data/models/yoloe/`。
-   示例使用同级的 `robot-nav` 环境，其他位置请修改 `--object-python`。YOLOE 的计算设备由 `--object-device` 单独指定，默认 `cuda`。
-2. 仅场景搜索需准备确认服务，默认使用本机 Ollama 的 `qwen3.5:4b`。若模型运行在随车笔记本，另开终端保持 [11434 端口转发](hermes.md#随车本地-qwen35-4b)。
-   使用云端服务时，配置接口、模型、协议和 `ROBOT_NAV_VLM_API_KEY`。
+另按[Hot60 推理环境](hermes.md#hot60-推理环境)准备模型依赖和两份配套权重。
+下面的示例使用同级的 `robot-nav` 环境运行推理，其他位置请修改 `--object-python`。
+`--object-device` 默认 `cuda`，由推理进程单独使用。仿真回退到 CPU 渲染不会自动改变推理设备。
 
 ```bash
 micromamba activate robot-nav-habitat
 deployment/habitat/run.sh python -m robot_nav habitat \
-  --target "沙发" --object-class sofa --max-cycles 100 \
+  --search-mode object --target "沙发" --max-cycles 100 \
   --object-python "$CONDA_PREFIX/../robot-nav/bin/python"
 ```
 
-搜索洗手间时，将 `--target "沙发" --object-class sofa` 换成
-`--search-mode scene --target "洗手间"`。场景名称需匹配[本地预设](../src/robot_nav/perception/models/yoloe_targets.json)。
+搜索洗手间时，将 `--search-mode object --target "沙发"` 换成
+`--search-mode scene --target "洗手间"`。可用名称、编号和关联物体见[类别表](../src/robot_nav/perception/models/targets.json)。
 
 ## 查看结果
 
 默认使用 Web 模式，在浏览器打开 [Rerun Web Viewer](http://127.0.0.1:9090/?url=ws://127.0.0.1:9877)。
-在 World 查看地图、前沿和轨迹，在 YOLOE detections 查看检测结果。场景任务在 Scene confirmation 对照环视合图和模型回答。
+在 World 查看地图、前沿和轨迹，在 Hot60 detections 查看检测结果。场景任务在 Scene vote 对照各方向分类和投票结果。
 
 - `data/run_logs/habitat-*.jsonl` 保存决策和执行反馈，`rerun-*.rrd` 保存回放。可用 `--run-log`、`--rerun-save` 分别指定路径，RRD 需要新文件。
 - `--rerun --rerun-viewer record` 只录制，`--no-rerun` 关闭显示和 RRD，仍保存 JSONL。按 Ctrl+C 停止，等待程序收尾后用 Rerun 0.22.1 回放。

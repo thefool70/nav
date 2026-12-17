@@ -1,4 +1,4 @@
-"""展示单次 YOLOE 检测的固定 RGB、检测框、状态与拍摄位置。"""
+"""展示 Hot60 拍摄时的 RGB、检测框、场景与拍摄位置。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from robot_nav.recording.visualization.panels import BBOX_RGB, ascii_only
-from robot_nav.recording.visualization.perception_trace import detection_text
+from robot_nav.recording.visualization.perception_trace import detection_text, displayed_detection, scene_text
 
 
 def render_observation_card(node, color, font):
@@ -21,14 +21,14 @@ def render_observation_card(node, color, font):
     font = font or ImageFont.load_default()
     pad, width, line = 14, 376, 24
     rgb = Image.fromarray(node["thumbnail"])
-    card = Image.new("RGB", (width, 240 + line * 4 + pad * 2), (23, 27, 34))
+    card = Image.new("RGB", (width, 240 + line * 5 + pad * 2), (23, 27, 34))
     draw = ImageDraw.Draw(card)
     draw.rectangle((0, 0, card.width - 1, card.height - 1), outline=color, width=2)
     title = f"J{node['job_id']}  /  {node['source']}  /  {node['state']}"
     draw.text((pad, pad), title, font=font, fill=color)
     left, top = (width - rgb.width) // 2, pad + line + (240 - rgb.height) // 2
     card.paste(rgb, (left, top))
-    detection = node["job"].get("detection")
+    detection = displayed_detection(node["job"])
     if detection and detection["found"]:
         x1, y1, x2, y2 = detection["bbox_norm"]
         draw.rectangle(
@@ -38,7 +38,8 @@ def render_observation_card(node, color, font):
         )
     pose = node["pose"]
     details = [
-        f"YOLOE  {detection_text(detection)}",
+        f"Hot60  {detection_text(node['job'])}",
+        f"Scene  {scene_text(node['job'])}",
         f"({pose['x_m']:.2f}, {pose['y_m']:.2f}) m  /  {math.degrees(node['heading']):.0f} deg",
         f"Navigation  {node['navigation']}",
     ]

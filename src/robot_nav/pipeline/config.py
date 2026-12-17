@@ -25,9 +25,8 @@ FIELDS = {
         "camera_pitch_down_deg camera_roll_deg"
     ),
     "perception": (
-        "vlm_endpoint vlm_model vlm_api_format vlm_timeout_s vlm_max_output_tokens "
-        "object_class object_python object_device object_yolo_model yolo_frequency_hz "
-        "object_timeout_s yolo_confidence scene_confidence"
+        "object_class object_python object_device hot60_model_dir "
+        "detection_frequency_hz object_timeout_s detection_confidence"
     ),
     "logging": "no_rerun rerun_viewer rerun_save run_log",
 }
@@ -37,11 +36,11 @@ NULLABLE = {
     "object_class", "object_python", "rerun_save", "run_log",
 }
 PATHS = {
-    "scene", "camera_calibration", "object_yolo_model",
+    "scene", "camera_calibration", "hot60_model_dir",
     "rerun_save", "run_log",
 }
 BOOLS = {"debug_frontier", "no_rerun"}
-INTS = {"seed", "gpu_device_id", "max_cycles", "min_localization_quality", "vlm_max_output_tokens"}
+INTS = {"seed", "gpu_device_id", "max_cycles", "min_localization_quality"}
 
 
 def load_config(path: Path, adapter: str):

@@ -20,7 +20,7 @@ def parse_arguments(argv=None):
                         help="公共配置路径，同目录读取所选平台配置及可选的本机覆盖")
     # 帮助、缺失或非法的子命令由 argparse 自己处理，不打开配置文件。
     if not remaining or remaining[0] not in subparsers or "--help" in argv or "-h" in argv:
-        return parser, parser.parse_args(remaining)
+        return parser.parse_args(remaining)
     adapter = remaining[0]
     config = selected.config.resolve()
     try:
@@ -33,7 +33,7 @@ def parse_arguments(argv=None):
     _validate_arguments(parser, args)
     if args.object_python is None:
         args.object_python = _default_object_python()
-    return parser, args
+    return args
 
 
 def _build_parser():
@@ -151,7 +151,6 @@ def _add_navigation_arguments(
     parser: argparse.ArgumentParser,
 ) -> None:
     """注册仿真与真机共用的导航选项；文件默认值稍后由 apply_config 注入。"""
-    _add_vlm_arguments(parser)
     parser.add_argument(
         "--max-unknown-path-m",
         type=_non_negative_float,
@@ -164,31 +163,27 @@ def _add_navigation_arguments(
 
     parser.add_argument(
         "--target",
-        help="要搜索的物体或本地预设的场景名称",
+        help="Hot60 物体或场景的中英文名称，也可使用 H01–H60 或 R01–R14 编号",
     )
     parser.add_argument(
         "--search-mode",
         choices=tuple(mode.value for mode in SearchMode),
         help="搜索具体物体 object，或寻找目的场景 scene；默认 object",
     )
-    parser.add_argument("--object-class", help="物体搜索时 YOLOE 使用的简短英文类别，默认复用 --target")
+    parser.add_argument("--object-class", help="物体搜索时指定 Hot60 检测类别，默认使用 --target")
     parser.add_argument(
         "--object-python",
-        help="本地 YOLOE 模型的 Python；默认复用 robot-nav 环境",
+        help="Hot60 推理解释器，默认复用 robot-nav 环境",
     )
-    parser.add_argument("--object-device", help="YOLOE 设备，默认 cuda")
-    parser.add_argument("--yolo-confidence", type=_probability, help="YOLOE 物体检测最低置信度")
-    parser.add_argument("--scene-confidence", type=_probability, help="环视后确认场景所需的最低置信度")
-    parser.add_argument(
-        "--object-yolo-model",
-        type=Path,
-    )
-    parser.add_argument("--yolo-frequency-hz", type=_positive_float,
-                        help="视频 YOLOE 检测频率上限，默认 10 Hz；始终取最新帧，扫描图另行检测")
+    parser.add_argument("--object-device", help="Hot60 推理设备，默认 cuda")
+    parser.add_argument("--hot60-model-dir", type=Path, help="Hot60 检测和场景分类权重所在目录")
+    parser.add_argument("--detection-confidence", type=_probability, help="物体检测最低置信度，默认 0.40")
+    parser.add_argument("--detection-frequency-hz", type=_positive_float,
+                        help="视频检测频率上限，默认 10 Hz，始终取最新帧，扫描图另行检测")
     parser.add_argument(
         "--object-timeout-s",
         type=_positive_float,
-        help="一次 YOLOE 请求的超时秒数",
+        help="一次 Hot60 推理请求的超时秒数",
     )
     parser.add_argument(
         "--max-cycles",
@@ -277,15 +272,6 @@ def _add_camera_source_arguments(parser):
     parser.add_argument("--camera-topic", help="同步 RGB-D/位姿主题，默认 rgbd.pose")
     parser.add_argument("--camera-timeout-s", type=_positive_float,
                         help="订阅新帧的最大等待秒数；不是跨机绝对帧龄")
-
-
-def _add_vlm_arguments(parser):
-    """仅场景任务的环视确认使用视觉语言模型。"""
-    parser.add_argument("--vlm-endpoint", help="环视确认场景时调用的模型接口地址")
-    parser.add_argument("--vlm-model")
-    parser.add_argument("--vlm-api-format", choices=("chat_completions", "responses", "anthropic_messages"))
-    parser.add_argument("--vlm-timeout-s", type=_positive_float)
-    parser.add_argument("--vlm-max-output-tokens", type=_positive_int)
 
 
 def _validate_arguments(parser, args):

@@ -1,7 +1,9 @@
 # robot-nav
 
-机器人沿地图前沿探索，用 YOLOE 检测物体。找沙发时，定位并靠近沙发就能完成任务，无需大模型。
-找厨房时，机器人先寻找[预设的关联物体](src/robot_nav/perception/models/yoloe_targets.json)，如冰箱。只有停靠并环视后，才请视觉大模型确认是否已进入厨房。
+机器人沿地图前沿探索。Hot60 v1.1 每次推理同时给出物体框和场景判断，支持 [60 类物体和 14 类场景](src/robot_nav/perception/models/targets.json)。
+
+- **找沙发**时，用检测框和同帧深度定位，靠近并朝向沙发后完成。
+- **找厨房**时，先靠近冰箱、灶台等线索物体，再原地环视。未知不计票，至少两个方向认出厨房，且厨房票数严格过半，才算找到。
 
 [思岚 Hermes + D435i](docs/hermes.md) 和 [Habitat 仿真](docs/habitat.md) 共用搜索算法。
 真机使用 Hermes 提供的位姿和激光测距，上层自行维护一张占用地图。
@@ -30,7 +32,7 @@ micromamba activate robot-nav
 python -m pip install -e '.[remote-camera,visualization]'
 ```
 
-上述命令安装导航程序。正式搜索还需[准备模型和相机参数](docs/hermes.md#准备环境和模型)。
+正式搜索还需[准备推理环境、两份配套权重和相机参数](docs/hermes.md#准备环境和模型)。权重放在本机 `data/models/hot60/` 下，Git 不跟踪。
 Habitat 使用独立环境，见[仿真指南](docs/habitat.md)。
 
 ## 统一运行配置

@@ -1,11 +1,9 @@
-"""生成导航状态文本与模型交互卡片；不调用 Rerun、不修改导航状态。"""
+"""生成导航状态文本和面板，不调用 Rerun，不修改导航状态。"""
 
 from __future__ import annotations
 
-import json
 import math
 import os
-from dataclasses import asdict
 from typing import Any, List, Mapping, Optional, Tuple
 
 import numpy as np
@@ -16,8 +14,6 @@ from robot_nav.interfaces.types import (
     NavigationResult,
     SearchDirectionState,
 )
-from robot_nav.perception.scene_confirmation import VlmInteraction
-from robot_nav.recording.visualization.perception_trace import context_text
 
 BBOX_RGB = (0, 255, 80)
 STATUS_IMAGE_WIDTH = 560
@@ -26,14 +22,6 @@ STATUS_LINE_SPACING_PX = 6
 STATUS_PADDING_PX = 12
 STATUS_BG_RGB = (24, 24, 24)
 STATUS_TEXT_RGB = (235, 235, 235)
-VLM_CARD_MIN_WIDTH = 960
-VLM_CARD_MAX_WIDTH = 1400
-VLM_CARD_PADDING_PX = 24
-VLM_CARD_GAP_PX = 14
-VLM_CARD_BORDER_RGB = (75, 90, 105)
-VLM_CARD_TITLE_RGB = (100, 210, 255)
-VLM_CARD_SECTION_RGB = (255, 190, 90)
-VLM_CARD_IMAGE_BORDER_RGB = (120, 135, 150)
 STATUS_FONT_CANDIDATES = (
     "/mnt/c/Windows/Fonts/msyh.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -43,117 +31,6 @@ STATUS_FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/arphic/uming.ttc",
     "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
 )
-
-
-def render_vlm_interaction_card(
-    font: Optional[object],
-    interaction: VlmInteraction,
-) -> Tuple[str, Optional[np.ndarray]]:
-    """一份场景交互生成完整文本，有本地 CJK 字体时再生成同内容的图文卡片。"""
-    sections = _vlm_card_sections(interaction)
-    parts = [_vlm_card_title(interaction)]
-    for title, body in sections:
-        if body is None:
-            body = f"{interaction.image.width_px}x{interaction.image.height_px} RGB"
-        parts.append(f"[{title}]\n{body}")
-    text = "\n\n".join(parts)
-    if font is None:
-        return text, None
-    return text, _render_vlm_card_image(font, interaction, sections)
-
-
-def _render_vlm_card_image(
-    font: object,
-    interaction: VlmInteraction,
-    sections: Tuple[Tuple[str, Optional[str]], ...],
-) -> np.ndarray:
-    """把完整 VLM 交互和输入图渲染为一张 CJK 卡片。"""
-    from PIL import Image, ImageDraw
-
-    packed = interaction.image
-    input_image = Image.fromarray(packed.rgb_array())
-    max_inner_width = VLM_CARD_MAX_WIDTH - 2 * VLM_CARD_PADDING_PX
-    if input_image.width > max_inner_width:
-        scale = max_inner_width / input_image.width
-        input_image = input_image.resize(
-            (
-                max_inner_width,
-                max(1, round(input_image.height * scale)),
-            ),
-            Image.Resampling.LANCZOS,
-        )
-
-    card_width = max(VLM_CARD_MIN_WIDTH, input_image.width + 2 * VLM_CARD_PADDING_PX)
-    max_text_width = card_width - 2 * VLM_CARD_PADDING_PX
-    wrapped_sections = [
-        (title, None if body is None else _wrap_multiline_text(font, body, max_text_width))
-        for title, body in sections
-    ]
-    line_height = STATUS_FONT_SIZE + STATUS_LINE_SPACING_PX
-    card_height = 2 * VLM_CARD_PADDING_PX + line_height
-    for _, lines in wrapped_sections:
-        card_height += VLM_CARD_GAP_PX + line_height
-        card_height += input_image.height if lines is None else len(lines) * line_height
-
-    card = Image.new("RGB", (card_width, card_height), STATUS_BG_RGB)
-    draw = ImageDraw.Draw(card)
-    draw.rectangle(
-        (0, 0, card_width - 1, card_height - 1),
-        outline=VLM_CARD_BORDER_RGB,
-        width=2,
-    )
-    y = VLM_CARD_PADDING_PX
-    draw.text(
-        (VLM_CARD_PADDING_PX, y),
-        _vlm_card_title(interaction),
-        font=font,
-        fill=VLM_CARD_TITLE_RGB,
-    )
-    y += line_height
-
-    for title, lines in wrapped_sections:
-        y += VLM_CARD_GAP_PX
-        if lines is None:
-            draw.text(
-                (VLM_CARD_PADDING_PX, y), f"{title} ({packed.width_px}x{packed.height_px})",
-                font=font, fill=VLM_CARD_SECTION_RGB,
-            )
-            y += line_height
-            image_x = (card_width - input_image.width) // 2
-            card.paste(input_image, (image_x, y))
-            draw.rectangle(
-                (image_x, y, image_x + input_image.width - 1, y + input_image.height - 1),
-                outline=VLM_CARD_IMAGE_BORDER_RGB, width=2,
-            )
-            y += input_image.height
-            continue
-        draw.line(
-            (
-                VLM_CARD_PADDING_PX,
-                y + line_height - 2,
-                card_width - VLM_CARD_PADDING_PX,
-                y + line_height - 2,
-            ),
-            fill=VLM_CARD_BORDER_RGB,
-            width=1,
-        )
-        draw.text(
-            (VLM_CARD_PADDING_PX, y),
-            title,
-            font=font,
-            fill=VLM_CARD_SECTION_RGB,
-        )
-        y += line_height
-        for line in lines:
-            draw.text(
-                (VLM_CARD_PADDING_PX, y),
-                line,
-                font=font,
-                fill=STATUS_TEXT_RGB,
-            )
-            y += line_height
-
-    return np.asarray(card)
 
 
 def motion_status_text(
@@ -170,7 +47,7 @@ def motion_status_text(
     ]
     headings = result.state.scan_headings_world_rad
     lines.append(
-        f"YOLOE pending={result.state.pending_semantic_jobs} "
+        f"Hot60 pending={result.state.pending_semantic_jobs} "
         f"queued views={len(result.state.pending_observation_views)}"
     )
     if result.state.active_target_clue is not None:
@@ -354,7 +231,7 @@ def _scan_status_lines(result):
     lines = []
     details = result.debug.details
     lines.append(
-        "YOLOE queue: "
+        "Hot60 queue: "
         f"pending={result.state.pending_semantic_jobs}, "
         f"finished={details.get('semantic_finished', 0)}, "
         f"active={details.get('semantic_active_job')}, "
@@ -476,77 +353,6 @@ def _history_status_lines(result):
     if "destination_world_xy" in details:
         lines.append(f"exploration destination={details['destination_world_xy']}")
     return lines
-
-
-def _vlm_request_metadata(interaction: VlmInteraction) -> str:
-    """列出场景确认的接口、模型、输入尺寸和耗时，不记录凭据。"""
-    return "\n".join(
-        (
-            f"interaction_id: {interaction.interaction_id}",
-            f"endpoint: {interaction.endpoint_url}",
-            f"model: {interaction.model}",
-            f"api_format: {interaction.api_format}",
-            f"max_output_tokens: {interaction.max_output_tokens}",
-            f"request_elapsed_s: {interaction.elapsed_s if interaction.elapsed_s is not None else 'in flight'}",
-            (
-                "image: "
-                f"{interaction.image.width_px}x"
-                f"{interaction.image.height_px} RGB"
-            ),
-        )
-    )
-
-
-def _vlm_card_sections(
-    interaction: VlmInteraction,
-) -> Tuple[Tuple[str, Optional[str]], ...]:
-    """按请求顺序排列卡片。正文为 None 的位置放入实际提交的图像。"""
-    sections = [
-        ("来源与编号对应", context_text(interaction.context)),
-        ("请求参数", _vlm_request_metadata(interaction)),
-        ("完整输入提示词", interaction.prompt or "<empty>"),
-        ("实际输入 RGB", None),
-    ]
-    result = interaction.parsed_result
-    if result is None:
-        sections.append(("模型输出", "等待模型返回……"))
-        return tuple(sections)
-
-    sections.extend(
-        (
-            ("Assistant 输出", interaction.assistant_text or "<empty>"),
-            (
-                "完整 HTTP JSON",
-                interaction.response_json or "<no response>",
-            ),
-            ("解析结果", json.dumps(asdict(result), ensure_ascii=False)),
-            ("错误", result.error or "<none>"),
-        )
-    )
-    return tuple(sections)
-
-
-def _vlm_card_title(interaction: VlmInteraction) -> str:
-    if interaction.parsed_result is None:
-        status = "等待模型返回"
-    elif interaction.parsed_result.error:
-        status = "场景确认失败，请查看错误详情"
-    else:
-        status = "已完成"
-    return f"VLM R{interaction.interaction_id} | scene confirmation | {status}"
-
-
-def _wrap_multiline_text(
-    font: object,
-    text: str,
-    max_pixels: float,
-) -> List[str]:
-    """保留原始换行，再按卡片宽度折行。"""
-    wrapped: List[str] = []
-    for source_line in text.expandtabs(4).split("\n"):
-        line_parts = _wrap_text(font, source_line, max_pixels)
-        wrapped.extend(line_parts if line_parts else [""])
-    return wrapped
 
 
 def _scan_basis_text(mode: str) -> str:

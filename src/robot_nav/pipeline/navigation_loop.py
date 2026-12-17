@@ -153,7 +153,7 @@ def run_navigation_cycle(
 
 
 def _confirm_scene_at_target(chassis, frame, goal, decision, perception, *, on_cycle):
-    """每个方向先拍一张再转向，结束时回到原朝向，只提交一次环视合图。"""
+    """每个方向先拍一张再转向，回到原朝向后对本轮单帧分类投票。"""
     state = decision.state
     clue = state.active_target_clue
     headings = plan_scene_turns(frame, max_views=MAX_SNAPSHOTS)
@@ -174,17 +174,14 @@ def _confirm_scene_at_target(chassis, frame, goal, decision, perception, *, on_c
             return frame, failure
 
     chassis.stop()
-    analysis = perception.confirm_scene(views, goal, clue)
-    if analysis.found is None:
-        raise RuntimeError(analysis.error or "环视场景确认失败，未获得有效判断")
-    confirmed = perception.scene_confirmed(analysis)
-    if analysis.found is False:
+    vote = perception.confirm_scene(views, goal, clue)
+    if vote.rejected:
         perception.reject_scene_objects(views, frame)
     return frame, finish_scene_confirmation(
-        state, confirmed,
+        state, vote.confirmed,
         clue_id=clue.clue_id, class_text=clue.class_text,
-        interaction_id=analysis.interaction_id, scene_found=analysis.found,
-        scene_confidence=analysis.confidence, view_count=len(views),
+        view_count=len(views), valid_votes=vote.valid_votes, target_votes=vote.target_votes,
+        scene_confirmed=vote.confirmed, scene_rejected=vote.rejected,
     )
 
 

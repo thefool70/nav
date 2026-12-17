@@ -53,7 +53,7 @@
 3. `build_unobserved_scan_headings` 按 2° 合并方位，优先少拍，再比较总转角。一个视场可能覆盖多个边界点。计划和观察点在本轮冻结，转角误差 ≤ 5° 才申请采图。无待查点也会按 `current_view` 拍一张。
 4. `prepare_scan_capture` 合并冻结点和当前边界。`_local_coverage_points` 的 0.25 m 采样网格和首层未知格只用于记录覆盖。
    `submit_scan` 接纳后 `record_scanned_direction` 才推进。末张可在同周期选点并清空本轮计划，`state.scan_captured_count=0` 不能单独证明没拍图。
-5. `perception/session.py::begin_cycle` 接收同一地图系内 YOLOE 已完成检测的扫描视角，`navigator.py::receive_perception` 按拍摄时间去重。
+5. `perception/session.py::begin_cycle` 接收同一地图系内 Hot60 已完成检测的扫描视角，`navigator.py::receive_perception` 按拍摄时间去重。
    扫描图没有检出目标也算已检查。视频帧可产生线索，但不登记扫描覆盖。
 
 对照 `details.local_observation_point_count`（复用前）、`observation_point_count`（待查）、
@@ -101,14 +101,14 @@
 
 - **没有接近命令。** 在 `semantic_queue` 中找 `queue_event=object_localized`，用 `details.job_id` 找到原图任务，用 `details.clue_id` 对照 `object.approach` 的 `clue_id` 或 `object.clue_failed` 的 `failed_clue_id`。
   定位使用历史图像和拍摄位姿，配当前地图。坐标系改变时直接放弃线索，可能没有定位事件。
-  缺深度时 `bbox_obstacle` 是沿框中心找到的首个占用格假设，可能命中人工墙。分类、掩码与检测失败见 [感知排错](perception.md)。
+  缺深度时 `bbox_obstacle` 是沿框中心找到的首个占用格假设，可能命中人工墙。框内深度定位、分类与检测失败见 [感知排错](perception.md)。
 - **停靠只转向或不断换点。** `plan_object_standoff` 可复用距目标 0.60–0.90 m 的当前可达位置，否则搜 0.60–2.00 m 圆环，优先靠近机器人一侧的 0.75 m 理想点。
   `standoff_unreachable_cells` 包含净空不足或不连通的自由格。`recover_object_motion` 保留 `tried_positions`，清空 `destination`，下一帧排除距已尝试点不足 0.20 m 的位置。每条线索最多三次，候选耗尽可提前放弃。
 - **线索用完后返回拍摄点。** `discard_object_clue` 保留本批 `fallback_clue` 和 `history_localized`。`continue_object_history` 在还有待处理任务时先进入 `object.wait_history`。
   有过成功定位则 `object.history_finished` 恢复探索。全批都未定位才尝试返回首条拍摄位姿。`_return_to_capture` 到点容差为 0.25 m，朝向容差为 5°，最多补转两次。保底结束或可恢复失败均为 `stopped`。
 - **停靠成功后还在旋转。** 物体搜索下一周期直接 `object.complete`，无需重新识别。场景搜索由 `pipeline/navigation_loop.py::_confirm_scene_at_target` 先拍后转，转回初始朝向不重拍。每次转后检查地图系和 5° 容差，异常偏差放弃本条线索。
-  合图 `found=true` 且置信度达到 `scene_confidence`（默认 0.90）才 `scene.complete`。低置信肯定只放弃本条。`found=None` 触发运行错误。
-- **环视否决后仍接近同类物体。** 仅 `found=false` 调用 `reject_scene_objects`。用 `scene_objects_rejected` 的 `objects`、`unlocalized_objects` 和 `clue_ids` 区分已排除实例、未定位检测和被移除的排队线索。关联要求同地图、同类且位置相距 ≤ 0.50 m。
+  仅 `scene_vote` 的 `confirmed=true` 才进入 `scene.complete`。核对各方向 `scene_view` 和 [投票规则](perception.md#场景确认)。本轮未确认时仍走 `object.clue_failed`。
+- **环视否决后仍接近同类物体。** 仅 `scene_vote` 的 `rejected=true` 调用 `reject_scene_objects`。用 `scene_objects_rejected` 的 `objects`、`unlocalized_objects` 和 `clue_ids` 区分已排除实例、未定位检测和被移除的排队线索。关联要求同地图、同类且位置相距 ≤ 0.50 m。
 
 ## 长时间等待或提前退出
 
@@ -119,4 +119,4 @@
 - `pipeline/navigation_loop.py::run_navigation` 区分日志周期 `cycle` 与决策次数。`run_navigation_cycle` 返回的 `submitted_scan` 为真时，立即进入等待也会占用一次额度。
   `ok + waiting_for_semantics` 的纯等待不计数，每次 `wait_for_result` 最多等 1 秒。`pending_counts` 包含快照准备、在途、待接收结果和排队线索，不能只看 `semantic_queued`。
 - `run_end.return_code` 为 0 表示搜索完成，3 表示保底停止，1 需区分 `explore.exhausted`、输入错误、`missing_data`、周期上限或 `run_error`。
-  YOLOE 推理异常由后台传回主循环并中止运行，不能当成正常未检出。
+  扫描和视频的 Hot60 推理异常由后台传回主循环，环视异常由当前线程抛出，都会中止运行。

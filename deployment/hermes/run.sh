@@ -16,9 +16,8 @@ d435i_enumeration_attempts=60
 d435i_permission_attempts=20
 d435i_enumeration_interval_s=0.25
 
-# 项目中的模型和 Ultralytics 权重均使用相对项目根目录的固定位置。
+# 默认配置和日志位置相对项目根目录。
 cd "$project_root"
-export YOLO_CONFIG_DIR="$project_root/data/ultralytics"
 
 configure_rsusb() {
     if [[ ! -f "$rsusb_prefix/lib/librealsense2.so.2.56.5" ]] || \

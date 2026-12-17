@@ -17,7 +17,7 @@
         <mxCell id="title" value="语义导航 · 核心算法" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=35;fontColor=#233b54;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="60" y="25" width="1400" height="55" />
         </mxCell>
-        <mxCell id="subtitle" value="物体任务由 YOLOE 找到目标，停靠后完成。场景任务先找预设的线索物体，停靠环视后由视觉语言模型确认场景。" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=19;fontColor=#62758b;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="subtitle" value="Hot60 同时检测物体和识别场景。物体任务停靠后完成，场景任务靠近关联物体后环视，由各方向投票确认。" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=19;fontColor=#62758b;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="63" y="90" width="1630" height="35" />
         </mxCell>
         <mxCell id="h1" value="01  探索主线" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=21;fontColor=#385d88;fontStyle=1;" vertex="1" parent="1">
@@ -70,7 +70,7 @@
         <mxCell id="queue" value="&lt;b style=&quot;font-size:23px&quot;&gt;扫描画面入队&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;保存同帧图像、深度和位姿&lt;br&gt;按采集顺序等待检测&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#f2edfc;strokeColor=#b4a0d3;strokeWidth=1.5;fontColor=#654d8a;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="460" y="595" width="280" height="125" />
         </mxCell>
-        <mxCell id="detector" value="&lt;b style=&quot;font-size:23px&quot;&gt;YOLOE 物体检测&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;扫描优先，视频取最新帧&lt;br&gt;两种任务使用同一检测阈值&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#f2edfc;strokeColor=#b4a0d3;strokeWidth=1.5;fontColor=#654d8a;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
+        <mxCell id="detector" value="&lt;b style=&quot;font-size:23px&quot;&gt;Hot60 双任务推理&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;扫描优先，视频取最新帧&lt;br&gt;同帧输出检测框和场景类别&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#f2edfc;strokeColor=#b4a0d3;strokeWidth=1.5;fontColor=#654d8a;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="805" y="595" width="260" height="125" />
         </mxCell>
         <mxCell id="result" value="&lt;b style=&quot;font-size:23px&quot;&gt;接收检测结果&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;命中时保留最佳实例的快照&lt;br&gt;扫描未检出也算已检查&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#f2edfc;strokeColor=#b4a0d3;strokeWidth=1.5;fontColor=#654d8a;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
@@ -94,10 +94,10 @@
         <mxCell id="clue" value="&lt;b style=&quot;font-size:23px&quot;&gt;优先处理目标线索&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;当前动作结束后优先处理&lt;br&gt;本条失败时先试其他历史线索&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#edf8f2;strokeColor=#8fc5a9;strokeWidth=1.5;fontColor=#296a4d;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="130" y="995" width="330" height="135" />
         </mxCell>
-        <mxCell id="scene" value="&lt;b style=&quot;font-size:23px&quot;&gt;环视确认场景&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;每轮环视合图只请求一次大模型&lt;br&gt;明确否决才排除能定位的实例&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#edf8f2;strokeColor=#8fc5a9;strokeWidth=1.5;fontColor=#296a4d;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
+        <mxCell id="scene" value="&lt;b style=&quot;font-size:23px&quot;&gt;环视确认场景&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;每个方向一票，未知不计票&lt;br&gt;目标至少两票，且超过有效票的一半&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#edf8f2;strokeColor=#8fc5a9;strokeWidth=1.5;fontColor=#296a4d;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="680" y="920" width="340" height="110" />
         </mxCell>
-        <mxCell id="object" value="&lt;b style=&quot;font-size:23px&quot;&gt;用拍摄时的 RGB-D 定位&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;先查物体掩码内深度，再查框内&lt;br&gt;深度缺失时沿视线查地图障碍&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#edf8f2;strokeColor=#8fc5a9;strokeWidth=1.5;fontColor=#296a4d;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
+        <mxCell id="object" value="&lt;b style=&quot;font-size:23px&quot;&gt;用拍摄时的 RGB-D 定位&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;先查检测框中央，再查全框深度&lt;br&gt;深度缺失时沿视线查地图障碍&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#edf8f2;strokeColor=#8fc5a9;strokeWidth=1.5;fontColor=#296a4d;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="680" y="1120" width="340" height="110" />
         </mxCell>
         <mxCell id="approach" value="&lt;b style=&quot;font-size:23px&quot;&gt;规划停靠 · 接近&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;选择目标附近的可达停靠点&lt;br&gt;移动并对准目标&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#edf8f2;strokeColor=#8fc5a9;strokeWidth=1.5;fontColor=#296a4d;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
@@ -150,7 +150,7 @@
         <mxCell id="rules_title" value="读图提示" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=18;fontColor=#42576c;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="65" y="1300" width="600" height="30" />
         </mxCell>
-        <mxCell id="rules" value="• 实线表示执行顺序，虚线表示异步提交或结果传递。收到线索时，先完成已下发的动作。&lt;br&gt;• 处理目标时暂停普通扫描队列。YOLOE 继续检测视频，暂停期间不接纳新的视频线索。&lt;br&gt;• 线索用尽后，曾成功定位就继续探索，否则尝试返回首条线索的拍摄点并停止。探索方向用尽时会等待剩余检测。" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=16;fontColor=#62758b;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="rules" value="• 实线表示执行顺序，虚线表示异步提交或结果传递。收到线索时，先完成已下发的动作。&lt;br&gt;• 处理目标时暂停普通扫描队列。Hot60 继续检测视频，暂停期间不接纳新的视频线索。&lt;br&gt;• 线索用尽后，曾成功定位就继续探索，否则尝试返回首条线索的拍摄点并停止。探索方向用尽时会等待剩余检测。" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=16;fontColor=#62758b;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="65" y="1340" width="1620" height="95" />
         </mxCell>
         <mxCell id="video_input" source="move" target="detector" value="视频按频率上限取帧" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;strokeColor=#9374b5;fontColor=#654d8a;fontSize=14;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;strokeWidth=2;fontFamily=Microsoft YaHei;">
