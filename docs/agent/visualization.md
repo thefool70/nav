@@ -15,7 +15,7 @@
 | 有 RRD，无窗口 | `rerun_viewer`、终端的“Rerun 自动录制文件” | `record` 仅写文件，`web` 不自动打开浏览器，`native` 才启动桌面 App。文件先于实时流创建，空文件无法证明启动完成 |
 | 录制路径报错 | `rerun_view.py::RerunVisualizer.__init__` | 默认 `data/run_logs/rerun-*.rrd`。`--rerun-save` 独占创建新文件，已有路径会报错 |
 | 周期仍输出，某一面板停更 | 终端的“已停用”及 `recording/run_log.py::optional_callback` | 包装后的回调遇到 `OSError / RuntimeError` 只停用该回调。类型、字段等程序错误仍向外传播 |
-| 有 JSONL 事件却找不到对应 RRD 帧 | `pipeline/launch.py::_perception_event_callback` | `scan_prepared` 与 `hot60_frame` 只写 JSONL。单帧耗时、积压和覆盖计数查 [感知排错](perception.md) |
+| 有 JSONL 事件却找不到对应 RRD 帧 | `pipeline/launch.py::_perception_event_callback` | `scan_prepared` 与 `vision_frame` 只写 JSONL。单帧耗时、积压和覆盖计数查 [感知排错](perception.md) |
 
 若已获运行授权，隔离启动故障时可保持其他参数不变，只加 `--no-rerun`。
 Habitat 示例 `apartment_1.glb` 缺少 `.scn` 或 `info_semantic.json` 的警告若随后仍有导航周期，
@@ -68,14 +68,14 @@ Habitat 示例 `apartment_1.glb` 缺少 `.scn` 或 `info_semantic.json` 的警�
 - `perception_trace.py` 的 C 为决策回调次数。`pipeline/navigation_loop.py::_confirm_scene_at_target`
   在一个导航周期内可多次调用 `on_cycle`。跨 JSONL 与 RRD 用 J、线索 ID、拍摄时间或动作 ID 关联。
 
-## 按 Hot60 检测任务和场景投票回放
+## 按 Hot62 R3 检测任务和场景投票回放
 
 | 要查的内容 | RRD 实体 | 读法 |
 |---|---|---|
-| 检测摘要 | `model/perception/summary` | Perception 面板显示最近任务 J、单帧场景和接收周期 C。普通扫描和视频的分类不计入环视投票 |
-| 检测任务何时被采用 | `model/hot60/jobs/J000001` | 对照 `detection`、`received_cycle` 和 `clue_ids`。扫描正常执行也可能没有检出，视频只有接纳的命中才建 J。检测结果可在记录 completed 之前被接收 |
-| 检测画面 | `world/observations/J000001/V1`、`observations/focus` | Hot60 detections 先显示模型首选框 `detection`，产生线索后显示导航实际选择的 `selected_detection`。两者不同时检查实例否决记录。每个 J 对应一张图，`V1/rgb` 保留原图 |
-| 定位用的框 | `model/hot60/localization` | Localization box 在拍摄原图上画出用于定位的检测框。对照 `object_localized` 的任务 ID、拍摄时间、`target_source` 和 `target_world_xy`，出现框不代表已得到坐标 |
+| 检测摘要 | `model/perception/summary` | Perception 面板显示最近任务 J、检测结果和接收周期 C。场景分类只出现在环视记录中 |
+| 检测任务何时被采用 | `model/hot62/jobs/J000001` | 对照 `detection`、`received_cycle` 和 `clue_ids`。扫描正常执行也可能没有检出，视频只有接纳的命中才建 J。检测结果可在记录 completed 之前被接收 |
+| 检测画面 | `world/observations/J000001/V1`、`observations/focus` | Hot62 R3 detections 先显示模型首选框 `detection`，产生线索后显示导航实际选择的 `selected_detection`。两者不同时检查实例否决记录。每个 J 对应一张图，`V1/rgb` 保留原图 |
+| 定位用的框 | `model/hot62/localization` | Localization box 在拍摄原图上画出用于定位的检测框。对照 `object_localized` 的任务 ID、拍摄时间、`target_source` 和 `target_world_xy`，出现框不代表已得到坐标 |
 | 环视原图 | `model/scene/views/V1` 等 | 每轮从 V1 开始重新编号。按 `scene_view` 的 `timestamp_s` 和 `view_id` 核对，回看旧轮次需先切回对应的时间点 |
 | 场景判断 | `model/scene/summary` | 仅场景模式显示 Scene vote。每张图追加朝向、场景预测与线索物体，点击 V 编号看原图。`scene_vote` 给出线索 ID、目标票、有效票、总视角数、分类计数及结论。U00 不计票，分数属于被拒识的候选类别，面板不显示该分数 |
 

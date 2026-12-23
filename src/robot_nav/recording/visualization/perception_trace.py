@@ -1,4 +1,4 @@
-"""Rerun 的 Hot60 任务索引和环视记录。图像只存入录制流。"""
+"""Rerun 的 Hot62 R3 任务索引和环视记录。图像只存入录制流。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from robot_nav.interfaces.types import NavigationResult
 
 
 def job_path(job_id: int) -> str:
-    return f"model/hot60/jobs/J{job_id:06d}"
+    return f"model/hot62/jobs/J{job_id:06d}"
 
 
 def displayed_detection(job):
@@ -107,7 +107,7 @@ class PerceptionTrace:
                 f"· total {event['view_count']} · clue {event['clue_id']}\n\n{counts}"
             )
         return "\n".join([
-            "# Hot60 scene vote", "", summary, "",
+            "# Scene vote", "", summary, "",
             "| Image | Heading | Scene | Objects |", "| --- | ---: | --- | --- |", *self.scene_rows,
         ])
 
@@ -115,12 +115,12 @@ class PerceptionTrace:
         queued = sum(row.get("event") == "queued" and "stopped_frame" not in row
                      for row in self.jobs.values())
         waiting = sum("completed_frame" in row and "received_cycle" not in row for row in self.jobs.values())
-        lines = ["# Hot60 detections", "",
+        lines = ["# Hot62 R3 detections", "",
                  f"**Queued:** {queued} | **Awaiting navigation:** {waiting}", "",
                  self.current_usage, ""]
         if self.queue_stopped:
             lines.extend(["**Detection queue stopped.**", ""])
-        lines.extend(["| Job | Source | Detection | Scene | Navigation |", "| --- | --- | --- | --- | --- |"])
+        lines.extend(["| Job | Source | Detection | Navigation |", "| --- | --- | --- | --- |"])
         for job_id in sorted(self.jobs, reverse=True)[:8]:
             row = self.jobs[job_id]
             if "stopped_frame" in row:
@@ -133,5 +133,5 @@ class PerceptionTrace:
             if row.get("clue_ids"):
                 usage += " / clue"
             lines.append(f"| [J{job_id}](recording://{job_path(job_id)}) | "
-                         f"{row.get('source', '-')} | {status} | {scene_text(row)} | {usage} |")
+                         f"{row.get('source', '-')} | {status} | {usage} |")
         return "\n".join(lines)

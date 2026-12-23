@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from robot_nav.interfaces.types import SearchMode, TargetSearchGoal
-from robot_nav.perception.models.hot60_process import Hot60Config
+from robot_nav.perception.models.vision_process import VisionConfig
 from robot_nav.perception.session import SemanticPerception
 from robot_nav.pipeline.navigation_loop import run_navigation
 from robot_nav.platforms.setup import create_chassis, prepare_navigation, run_preflight, validate_environment
@@ -75,7 +75,7 @@ def _build_run_logger(args: argparse.Namespace) -> NavigationRunLogger:
     """两种环境均记录导航、语义队列与执行反馈。"""
     path = Path(args.run_log) if args.run_log else default_run_log_path(args.adapter)
     logger = NavigationRunLogger(path)
-    configuration = dict(vars(args), perception="hot60", rerun_enabled=not args.no_rerun)
+    configuration = dict(vars(args), perception="hot62_r3", rerun_enabled=not args.no_rerun)
     try:
         logger.log_run_start(
             adapter_name=args.adapter, target_text=args.target,
@@ -114,12 +114,12 @@ def _build_perception(
     run_logger: NavigationRunLogger,
     goal: TargetSearchGoal,
 ) -> SemanticPerception:
-    """两种任务共用单个 Hot60 进程。场景任务先按线索物体接近，停靠后再环视投票。"""
+    """两种任务共用单个视觉进程。场景任务先按线索物体接近，停靠后再环视投票。"""
     on_event = _perception_event_callback(visualization.on_semantic_event, run_logger)
-    object_config = Hot60Config(
-        python_executable=args.object_python, device=args.object_device, model_dir=args.hot60_model_dir,
+    object_config = VisionConfig(
+        python_executable=args.object_python, device=args.object_device, model_dir=args.vision_model_dir,
         timeout_s=args.object_timeout_s, frequency_hz=args.detection_frequency_hz,
-        confidence=args.detection_confidence,
+        confidence=args.detection_confidence, enable_scene=goal.search_mode is SearchMode.SCENE,
     )
     if goal.search_mode is SearchMode.SCENE:
         on_event({"event": "scene_objects_selected", "scene": goal.target_text,
@@ -134,7 +134,7 @@ def _perception_event_callback(on_event, run_logger: NavigationRunLogger):
     def callback(event):
         run_logger.log_semantic_queue_event(event)
         # 采样和编码计时只落 JSONL，不刷新感知可视化。
-        if on_event is not None and event["event"] not in ("scan_prepared", "hot60_frame"):
+        if on_event is not None and event["event"] not in ("scan_prepared", "vision_frame"):
             on_event(event)
 
     return callback

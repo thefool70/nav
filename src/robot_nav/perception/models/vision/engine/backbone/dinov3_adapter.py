@@ -65,7 +65,7 @@ class SpatialPriorModulev2(nn.Module):
 
 
 class DINOv3STAs(nn.Module):
-    """Hot60 v1.1 DINOv3 and spatial-prior adapter from d10.yaml."""
+    """DINOv3 and spatial-prior adapter shared by both model architectures."""
     def __init__(self):
         super().__init__()
         self.dinov3 = DinoVisionTransformer()

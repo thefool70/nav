@@ -163,27 +163,27 @@ def _add_navigation_arguments(
 
     parser.add_argument(
         "--target",
-        help="Hot60 物体或场景的中英文名称，也可使用 H01–H60 或 R01–R14 编号",
+        help="物体或场景的中英文名称，也可使用 H01–H62 或 R01–R14 编号",
     )
     parser.add_argument(
         "--search-mode",
         choices=tuple(mode.value for mode in SearchMode),
         help="搜索具体物体 object，或寻找目的场景 scene；默认 object",
     )
-    parser.add_argument("--object-class", help="物体搜索时指定 Hot60 检测类别，默认使用 --target")
+    parser.add_argument("--object-class", help="物体搜索时指定 Hot62 检测类别，默认使用 --target")
     parser.add_argument(
         "--object-python",
-        help="Hot60 推理解释器，默认复用 robot-nav 环境",
+        help="视觉模型推理解释器，默认复用 robot-nav 环境",
     )
-    parser.add_argument("--object-device", help="Hot60 推理设备，默认 cuda")
-    parser.add_argument("--hot60-model-dir", type=Path, help="Hot60 检测和场景分类权重所在目录")
+    parser.add_argument("--object-device", help="视觉模型推理设备，默认 cuda")
+    parser.add_argument("--vision-model-dir", type=Path, help="Hot62 R3 检测权重及 hot60 场景权重子目录的根目录")
     parser.add_argument("--detection-confidence", type=_probability, help="物体检测最低置信度，默认 0.40")
     parser.add_argument("--detection-frequency-hz", type=_positive_float,
                         help="视频检测频率上限，默认 10 Hz，始终取最新帧，扫描图另行检测")
     parser.add_argument(
         "--object-timeout-s",
         type=_positive_float,
-        help="一次 Hot60 推理请求的超时秒数",
+        help="一次视觉模型推理请求的超时秒数",
     )
     parser.add_argument(
         "--max-cycles",

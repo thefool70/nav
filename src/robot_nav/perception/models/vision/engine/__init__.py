@@ -1,4 +1,4 @@
-"""DEIMv2 的 Hot60 v1.1 推理子集，原许可见同目录 LICENSE.md。
+"""Hot62 R3 和 Hot60 v1.1 共用的 DEIMv2 推理子集，原许可见同目录 LICENSE.md。
 
 基于 vendor_deim60 的 DINOv3 适配器、HybridEncoder 和 DEIM 解码器。
 本地改动包括移除训练注册与其他模型入口，固定 ViT-S/16，将最后一层

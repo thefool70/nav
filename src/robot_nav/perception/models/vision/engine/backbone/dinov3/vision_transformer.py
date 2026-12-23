@@ -10,7 +10,7 @@ from .layers import PatchEmbed, RopePositionEmbedding, SelfAttentionBlock
 
 
 class DinoVisionTransformer(nn.Module):
-    """Frozen dinov3_vits16 subset. All state is supplied by the Hot60 checkpoint."""
+    """Frozen dinov3_vits16 subset. All state is supplied by the selected checkpoint."""
 
     def __init__(self):
         super().__init__()

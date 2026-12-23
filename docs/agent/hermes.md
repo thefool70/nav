@@ -15,11 +15,11 @@
 | 原始代码备份 | `/home/hri/nav-backup/nav-old.tar.gz` 和 `SHA256SUMS`。在备份目录用 `sha256sum -c SHA256SUMS` 检查。归档含旧版 `config.json`，不含完整虚拟环境和模型 |
 | 导航解释器 | `/home/hri/nav/.venv/bin/python`。`.venv/pyvenv.cfg` 指向 `/home/hri/miniconda3/envs/robot-nav/bin`，`.venv/lib/python3.11/site-packages/__editable__.robot_nav-0.1.0.pth` 指向 `/home/hri/nav/src` |
 | D435i 发布器 | `/home/hri/data_publisher/rgbd_pose_publisher.py`，可用解释器 `/home/hri/miniconda3/envs/map1/bin/python`。需要 pyrealsense2、numpy、pyzmq、msgpack、scipy。导航环境与发布器环境分别排查 |
-| 模型与设备数据 | 部署时保留 `data/`、`configs/*.local.json` 和独立发布器。另核对 `perception.hot60_model_dir` 下的[两份配套权重](../hermes.md#hot60-推理环境)，默认 `data/models/hot60/`。推理排错见 [perception.md](perception.md) |
+| 模型与设备数据 | 部署时保留 `data/`、`configs/*.local.json` 和独立发布器。另核对 `perception.vision_model_dir` 下的[任务所需权重](../hermes.md#视觉推理环境)，默认 `data/models/`。推理排错见 [perception.md](perception.md) |
 
 对比工作区时，包含已跟踪文件的实际内容和新增源码，排除已删除文件、缓存、模型、日志和机器专属数据。
 先查缺失和多余文件，再将文本的 CRLF 统一为 LF 比较哈希，二进制按原字节比较。另核对 Shell 脚本执行位。
-`requirements-installed.txt` 是旧环境快照，部分依赖路径已失效。重建时查当前 `pyproject.toml` 和[推理环境](../hermes.md#hot60-推理环境)。
+`requirements-installed.txt` 是旧环境快照，部分依赖路径已失效。重建时查当前 `pyproject.toml` 和[推理环境](../hermes.md#视觉推理环境)。
 
 ## 配置不生效或两台机器行为不同
 
@@ -42,7 +42,7 @@
 
 `pipeline/launch.py::run_entries` 先调用 `platforms/setup.py::validate_environment`，再按 `args.preflight_only` 进入 `run_preflight`。
 `create_chassis` 传入 `reset_maps=False`，`_print_hermes_preflight` 通过 `HermesAdapter.read_preflight_status()` 读取设备、SLAM 和健康信息，再调用 `read_frame()`。
-构造运动执行器时还会查询底盘支持的动作名称。预检不加载 Hot60，不运行启动前移，不清图，不创建运动动作。
+构造运动执行器时还会查询底盘支持的动作名称。预检不加载视觉模型，不运行启动前移，不清图，不创建运动动作。
 
 在随车端 `/home/hri/nav` 分开定位，前一步不需要相机。
 
@@ -77,7 +77,7 @@ cd /home/hri/data_publisher
 ### 先查谁没发出数据
 
 发布器每次启动在 `/home/hri/data_publisher/logs/rgbd-publisher-*.jsonl` 写诊断。按事件时间看 `stage`、累计值和 `interval_counts`。
-同一份日志中 `captured` 和 `published` 是发布器计数。导航端对照 `hot60_frame` 的 `received`、`replaced` 和 `frame_count` 区分收到、被覆盖、实际推理的视频帧。
+同一份日志中 `captured` 和 `published` 是发布器计数。导航端对照 `vision_frame` 的 `received`、`replaced` 和 `frame_count` 区分收到、被覆盖、实际推理的视频帧。
 
 | 症状 | 检查字段与入口 |
 | --- | --- |
@@ -162,7 +162,7 @@ cd /home/hri/data_publisher
 
 - 笔记本 Wi-Fi 用于 SSH 和联网，有线连接 `192.168.11.1:1448`。域名解析失败时检查 `resolvectl status`。有线 DHCP 下发的底盘地址不提供 DNS，原连接 `Wired connection 1` 的 IPv4/IPv6 均设为忽略自动 DNS。
 - `deployment/hermes/tunnel.sh` 不带参数时仅转发底盘和相机。默认 SSH 使用 `-F /dev/null`，本机 SSH 别名不会自动生效。查 `ROBOT_NAV_SSH_CONFIG`、`ROBOT_NAV_SSH_IDENTITY`、`ROBOT_NAV_SSH_KNOWN_HOSTS` 与 `ROBOT_NAV_ONBOARD_HOST`。远端启动模式用 `ROBOT_NAV_ONBOARD_REPO` 指定项目根目录。
-- 设备转发从开发机 `127.0.0.1:11448` 到随车可访问的底盘，从 `/tmp/robot-nav-camera.sock` 到 `/tmp/rgbd_pose.ipc`。SSH 服务端需要支持 StreamLocal。更改 `ROBOT_NAV_LOCAL_CAMERA_SOCKET` 或 `ROBOT_NAV_REMOTE_CAMERA_SOCKET` 时同步核对两端地址。确认旧隧道退出后才能处理残留 socket。Hot60 与导航在同一台机器运行。
+- 设备转发从开发机 `127.0.0.1:11448` 到随车可访问的底盘，从 `/tmp/robot-nav-camera.sock` 到 `/tmp/rgbd_pose.ipc`。SSH 服务端需要支持 StreamLocal。更改 `ROBOT_NAV_LOCAL_CAMERA_SOCKET` 或 `ROBOT_NAV_REMOTE_CAMERA_SOCKET` 时同步核对两端地址。确认旧隧道退出后才能处理残留 socket。视觉模型与导航在同一台机器运行。
 - WSL USB 直连才使用 `deployment/hermes/run.sh`。`deployment/realsense/build_rsusb.sh` 默认构建 2.56.5，需 git、cmake、C++ 编译器。`setup_usb_permissions.sh` 设置权限。`run.sh` 注入 RSUSB 库路径，调用 `prepare_d435i.ps1` 转发并等待 `8086:0b3a` 枚举及读写权限。
 - `ROBOT_NAV_SKIP_USB_PREPARE=1` 只跳过 Windows 转发，仍检查设备。升级库后重启相机进程。WSL 已显示 Attached 但反复开流失败时，核对加载的 SDK、固件和强制绑定。导航订阅 RGB-D 和位姿，不需要 IMU 消息。
 

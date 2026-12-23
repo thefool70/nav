@@ -1,7 +1,7 @@
 {
   "navigation": {
     "_comments": {
-      "target": "Hot60 物体或场景的中英文名称或编号。为 null 时运行导航须通过 --target 指定。",
+      "target": "物体或场景的中英文名称或编号。为 null 时运行导航须通过 --target 指定。",
       "search_mode": "object 搜索具体物体，scene 根据关联物体接近场景，停靠后环视投票。",
       "max_cycles": "最大决策周期数，不计等待后台感知结果的空转周期。",
       "debug_frontier": "true 在终端打印 Frontier 候选及排序依据。",
@@ -16,17 +16,17 @@
   "perception": {
     "_comments": {
       "object_class": "物体搜索时指定检测类别，为 null 时使用 target。场景搜索按场景清单选择物体。",
-      "object_python": "Hot60 使用的 Python 解释器，为 null 时自动选择已有 robot-nav 环境或当前解释器。",
-      "object_device": "Hot60 推理设备，例如 cuda 或 cpu，与仿真渲染设备独立。",
-      "hot60_model_dir": "Hot60 检测和场景分类权重所在目录。",
+      "object_python": "视觉模型使用的 Python 解释器，为 null 时自动选择已有 robot-nav 环境或当前解释器。",
+      "object_device": "视觉模型推理设备，例如 cuda 或 cpu，与仿真渲染设备独立。",
+      "vision_model_dir": "Hot62 R3 检测权重的目录。场景任务另读其中的 hot60 子目录。",
       "detection_frequency_hz": "视频检测频率上限（Hz），取最新帧，扫描图和环视图另行处理。",
-      "object_timeout_s": "一次 Hot60 请求的超时时间（秒）。",
+      "object_timeout_s": "一次视觉模型请求的超时时间（秒）。",
       "detection_confidence": "两种搜索模式共用的物体检测最低置信度。"
     },
     "object_class": null,
     "object_python": null,
     "object_device": "cuda",
-    "hot60_model_dir": "../data/models/hot60",
+    "vision_model_dir": "../data/models",
     "detection_frequency_hz": 10.0,
     "object_timeout_s": 120.0,
     "detection_confidence": 0.40

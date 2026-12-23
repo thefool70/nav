@@ -26,7 +26,7 @@ where = ["src"]
 robot_nav = [
     "platforms/hermes/chassis_gui.html",
     "perception/models/targets.json",
-    "perception/models/hot60/engine/LICENSE.md",
-    "perception/models/hot60/engine/backbone/dinov3/LICENSE.md",
-    "perception/models/hot60/engine/deim/LICENSE",
+    "perception/models/vision/engine/LICENSE.md",
+    "perception/models/vision/engine/backbone/dinov3/LICENSE.md",
+    "perception/models/vision/engine/deim/LICENSE",
 ]

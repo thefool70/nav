@@ -20,11 +20,8 @@ class DEIM(nn.Module):
         self.encoder = encoder
 
     def forward(self, x):
-        pyramid, cls = self.backbone(x)
-        encoded = self.encoder(pyramid)
-        detections = self.decoder(encoded)
-        # Same four features as the Hot60 v1.1 read-only hooks, scoped to this frame.
-        return detections, (cls, pyramid[-2], pyramid[-1], encoded[-1])
+        pyramid, _ = self.backbone(x)
+        return self.decoder(self.encoder(pyramid))
 
     def deploy(self, ):
         self.eval()

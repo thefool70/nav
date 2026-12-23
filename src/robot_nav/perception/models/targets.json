@@ -59,7 +59,9 @@
     "H57": {"name": "book", "zh": "书籍/笔记本", "aliases": ["书"]},
     "H58": {"name": "clock", "zh": "钟表/挂钟", "aliases": ["时钟"]},
     "H59": {"name": "fire_extinguisher", "zh": "灭火器"},
-    "H60": {"name": "sign", "zh": "标识牌/指示牌", "aliases": ["标牌"]}
+    "H60": {"name": "sign", "zh": "标识牌/指示牌", "aliases": ["标牌"]},
+    "H61": {"name": "cat", "zh": "猫", "aliases": ["小猫", "猫咪", "kitten"]},
+    "H62": {"name": "dog", "zh": "狗", "aliases": ["小狗", "狗狗", "犬", "puppy"]}
   },
   "scenes": {
     "R01": {"name": "living_room", "zh": "客厅", "objects": ["H01", "H19"]},

@@ -53,7 +53,7 @@
 3. `build_unobserved_scan_headings` 按 2° 合并方位，优先少拍，再比较总转角。一个视场可能覆盖多个边界点。计划和观察点在本轮冻结，转角误差 ≤ 5° 才申请采图。无待查点也会按 `current_view` 拍一张。
 4. `prepare_scan_capture` 合并冻结点和当前边界。`_local_coverage_points` 的 0.25 m 采样网格和首层未知格只用于记录覆盖。
    `submit_scan` 接纳后 `record_scanned_direction` 才推进。末张可在同周期选点并清空本轮计划，`state.scan_captured_count=0` 不能单独证明没拍图。
-5. `perception/session.py::begin_cycle` 接收同一地图系内 Hot60 已完成检测的扫描视角，`navigator.py::receive_perception` 按拍摄时间去重。
+5. `perception/session.py::begin_cycle` 接收同一地图系内 Hot62 R3 已完成检测的扫描视角，`navigator.py::receive_perception` 按拍摄时间去重。
    扫描图没有检出目标也算已检查。视频帧可产生线索，但不登记扫描覆盖。
 
 对照 `details.local_observation_point_count`（复用前）、`observation_point_count`（待查）、
@@ -119,4 +119,4 @@
 - `pipeline/navigation_loop.py::run_navigation` 区分日志周期 `cycle` 与决策次数。`run_navigation_cycle` 返回的 `submitted_scan` 为真时，立即进入等待也会占用一次额度。
   `ok + waiting_for_semantics` 的纯等待不计数，每次 `wait_for_result` 最多等 1 秒。`pending_counts` 包含快照准备、在途、待接收结果和排队线索，不能只看 `semantic_queued`。
 - `run_end.return_code` 为 0 表示搜索完成，3 表示保底停止，1 需区分 `explore.exhausted`、输入错误、`missing_data`、周期上限或 `run_error`。
-  扫描和视频的 Hot60 推理异常由后台传回主循环，环视异常由当前线程抛出，都会中止运行。
+  扫描和视频的 Hot62 R3 推理异常由后台传回主循环，环视异常由当前线程抛出，都会中止运行。

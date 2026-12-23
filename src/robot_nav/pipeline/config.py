@@ -25,7 +25,7 @@ FIELDS = {
         "camera_pitch_down_deg camera_roll_deg"
     ),
     "perception": (
-        "object_class object_python object_device hot60_model_dir "
+        "object_class object_python object_device vision_model_dir "
         "detection_frequency_hz object_timeout_s detection_confidence"
     ),
     "logging": "no_rerun rerun_viewer rerun_save run_log",
@@ -36,7 +36,7 @@ NULLABLE = {
     "object_class", "object_python", "rerun_save", "run_log",
 }
 PATHS = {
-    "scene", "camera_calibration", "hot60_model_dir",
+    "scene", "camera_calibration", "vision_model_dir",
     "rerun_save", "run_log",
 }
 BOOLS = {"debug_frontier", "no_rerun"}

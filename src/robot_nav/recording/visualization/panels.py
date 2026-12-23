@@ -47,7 +47,7 @@ def motion_status_text(
     ]
     headings = result.state.scan_headings_world_rad
     lines.append(
-        f"Hot60 pending={result.state.pending_semantic_jobs} "
+        f"Hot62 R3 pending={result.state.pending_semantic_jobs} "
         f"queued views={len(result.state.pending_observation_views)}"
     )
     if result.state.active_target_clue is not None:
@@ -231,7 +231,7 @@ def _scan_status_lines(result):
     lines = []
     details = result.debug.details
     lines.append(
-        "Hot60 queue: "
+        "Hot62 R3 queue: "
         f"pending={result.state.pending_semantic_jobs}, "
         f"finished={details.get('semantic_finished', 0)}, "
         f"active={details.get('semantic_active_job')}, "

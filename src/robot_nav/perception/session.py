@@ -1,4 +1,4 @@
-"""Hot60 检测与历史线索。后台处理画面，导航线程接收结果、定位并确认场景。
+"""Hot62 R3 检测与历史线索。后台处理画面，导航线程接收结果、定位并确认场景。
 
 停稳扫描按提交顺序检测，视频仅保留最新输入。每个普通画面最多交付一个实例，
 用同帧检测框与深度定位。停靠后环视的每个方向都用本帧场景预测投票。
@@ -20,12 +20,11 @@ from robot_nav.interfaces.types import (
     NavigationFrame,
     ObjectLocalization,
     ObservationView,
-    ScenePrediction,
     TargetClue,
     TargetSearchGoal,
     TargetObservation,
 )
-from robot_nav.perception.models.hot60_process import Hot60Closed, Hot60Config, Hot60Process
+from robot_nav.perception.models.vision_process import VisionClosed, VisionConfig, VisionProcess
 from robot_nav.perception.object_localizer import localize_object
 from robot_nav.perception.scene_confirmation import SceneVote, vote_scene
 from robot_nav.perception.snapshots import (
@@ -55,7 +54,7 @@ class SemanticPerception:
     def __init__(
         self,
         *,
-        object_config: Hot60Config,
+        object_config: VisionConfig,
         classes: Tuple[str, ...],
         on_event: Callable[[Mapping[str, Any]], None],
     ) -> None:
@@ -91,13 +90,13 @@ class SemanticPerception:
         self._active_job: Optional[int] = None
         self._background_paused = False
 
-        self._model = Hot60Process(object_config, classes)
+        self._model = VisionProcess(object_config, classes)
         try:
             selection = self._model.initialize()
-            self._emit({"event": "hot60_model_selected", **selection})
-            print(f"Hot60 检测阈值 {object_config.confidence:g}，视频上限 {object_config.frequency_hz:g} Hz，"
+            self._emit({"event": "vision_model_selected", **selection})
+            print(f"Hot62 R3 检测阈值 {object_config.confidence:g}，视频上限 {object_config.frequency_hz:g} Hz，"
                   f"模型目录 {object_config.model_dir}，日志 {self._model.log_path}", flush=True)
-            self._worker = threading.Thread(target=self._run_worker, name="hot60-detection", daemon=True)
+            self._worker = threading.Thread(target=self._run_worker, name="vision-detection", daemon=True)
             self._worker.start()
         except BaseException:
             self._model.close()
@@ -216,7 +215,7 @@ class SemanticPerception:
             "clue_id": clue.clue_id, "job_id": clue.job_id,
             "class_text": clue.class_text,
             "source": "object_snapshot",
-            "detector_source": "hot60",
+            "detector_source": "hot62_r3",
             "confidence": observation.confidence,
             "robot_pose": asdict(frame.pose),
             "map_timestamp_s": frame.timestamp_s,
@@ -234,20 +233,20 @@ class SemanticPerception:
                 "semantic_clues_waiting": len(self._clues),
                 "semantic_background_paused": self._background_paused,
                 "semantic_received_jobs": tuple(self._received_jobs),
-                "hot60_video_frames": self._video_frames,
-                "hot60_video_backlog": int(self._latest_video_frame is not None),
-                "hot60_video_frequency_hz": 1 / self._video_interval_s,
-                "hot60_video_received": self._video_received,
-                "hot60_video_replaced": self._video_replaced,
-                "hot60_video_admission_skipped": self._video_admission_skipped,
+                "vision_video_frames": self._video_frames,
+                "vision_video_backlog": int(self._latest_video_frame is not None),
+                "vision_video_frequency_hz": 1 / self._video_interval_s,
+                "vision_video_received": self._video_received,
+                "vision_video_replaced": self._video_replaced,
+                "vision_video_admission_skipped": self._video_admission_skipped,
             }
 
     def capture_scene_view(self, frame: NavigationFrame, index: int) -> CapturedView:
-        """环视时直接请求同一个模型，绕开暂停的普通队列。保留同帧场景和关联物体。"""
+        """环视绕开暂停的普通队列，保留同帧场景和关联物体。"""
         image = buffer_scan_image(frame)
         offset, fov = horizontal_camera_view(frame)
         coverage = ObservationView(frame.pose, frame.pose.yaw_rad + offset, fov, frame.timestamp_s)
-        observations, scene = self._model.infer(image)
+        observations, scene = self._model.scene_view(image)
         view = CapturedView(image, coverage, frame.obstacle_map.frame_id,
             freeze_depth(frame.depth, image.width_px, image.height_px), source="scene",
             observations=observations, scene=scene)
@@ -315,7 +314,7 @@ class SemanticPerception:
             self._raise_worker_error()
 
     def close(self) -> None:
-        """停止接纳新帧，唤醒等待线程并关闭 Hot60 进程，最后释放快照。"""
+        """停止接纳新帧，唤醒等待线程并关闭视觉模型进程，最后释放快照。"""
         with self._condition:
             if self._closed:
                 return
@@ -373,7 +372,7 @@ class SemanticPerception:
         return location is not None and any(math.dist(location, xy) <= REJECTED_OBJECT_RADIUS_M for xy in candidates)
 
     def _detection_loop(self):
-        """单个 Hot60 进程串行推理。优先处理停稳扫描，视频只取最近一帧。"""
+        """单个视觉模型进程串行推理。优先处理停稳扫描，视频只取最近一帧。"""
         next_video_s = 0.0
         while True:
             with self._condition:
@@ -400,8 +399,8 @@ class SemanticPerception:
                 del frame
             else:
                 self._emit({"event": "started", "job_id": job_id})
-                observations, scene = self._model.infer(view.image)
-                self._publish_result(job_id, view, observations, scene)
+                observations = self._model.detect(view.image)
+                self._publish_result(job_id, view, observations)
                 del view, observations
 
     def _detect_video_frame(self, rgb, depth_m, intrinsics, pose, timestamp_s,
@@ -409,7 +408,7 @@ class SemanticPerception:
         """只有命中且尚未接纳过的视角才复制深度，处理目标期间不新增视频线索。"""
         image = BufferedScanImage(rgb.shape[1], rgb.shape[0], rgb.tobytes(), intrinsics, extrinsics)
         started = time.monotonic()
-        observations, scene = self._model.infer(image)
+        observations = self._model.detect(image)
         self._video_frames += 1
         best = observations[0] if observations else None
         duration_s = time.monotonic() - started
@@ -423,13 +422,12 @@ class SemanticPerception:
                 job_id = self._enqueue_snapshot(captured)
                 if job_id is not None:
                     self._video_vantages.add(key)
-                    self._publish_result(job_id, captured, observations, scene)
+                    self._publish_result(job_id, captured, observations)
         # 先发布命中，再记录耗时，避免日志/可视化延迟阻塞高分交付。
-        self._emit({"event": "hot60_frame", "timestamp_s": timestamp_s,
+        self._emit({"event": "vision_frame", "timestamp_s": timestamp_s,
                     "frame_count": self._video_frames, "duration_s": duration_s,
                     "queue_wait_s": started - queued_s, "backlog": int(self._latest_video_frame is not None),
                     "received": self._video_received, "replaced": self._video_replaced,
-                    "scene_label": scene.label, "scene_confidence": scene.confidence,
                     **_detection_details(best)})
 
     def _prepare_scan(self, frame, coverage):
@@ -489,9 +487,9 @@ class SemanticPerception:
         return job_id
 
     def _publish_result(
-        self, job_id: int, view: CapturedView, observations: Tuple[TargetObservation, ...], scene: ScenePrediction,
+        self, job_id: int, view: CapturedView, observations: Tuple[TargetObservation, ...],
     ) -> None:
-        """同帧候选共用一张图，接收时按历史否决记录筛选。普通帧的场景只记日志。"""
+        """同帧候选共用一张图，接收时按历史否决记录筛选。"""
         best = observations[0] if observations else None
         with self._condition:
             if self._closed:
@@ -506,14 +504,13 @@ class SemanticPerception:
             ready_s = time.monotonic()
             self._condition.notify_all()
         self._emit({"event": "completed", "job_id": job_id, "detection": _detection_details(best),
-                    "scene_label": scene.label, "scene_confidence": scene.confidence,
                     "ready_monotonic_s": ready_s})
 
     def _run_worker(self) -> None:
         """推理失败传回主线程，不把失败视为扫描完成。"""
         try:
             self._detection_loop()
-        except Hot60Closed:
+        except VisionClosed:
             # close() 中断了在途推理，这帧没有完成，不登记扫描覆盖。
             return
         except Exception as exc:
@@ -531,7 +528,7 @@ class SemanticPerception:
 
 def _detection_details(item: Optional[TargetObservation]) -> Mapping[str, Any]:
     """扫描和视频共用的单帧目标检测记录。"""
-    return {"found": item is not None, "source": "hot60",
+    return {"found": item is not None, "source": "hot62_r3",
             "bbox_norm": item.bbox_norm if item else None,
             "class_text": item.class_text if item else "",
             "confidence": item.confidence if item else 0.0}

@@ -1,4 +1,4 @@
-"""常驻 Hot60 子进程；标准输出传协议，日志保存阶段与卡顿时的调用栈。"""
+"""常驻视觉模型子进程；标准输出传协议，日志保存阶段与卡顿时的调用栈。"""
 
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ def main() -> int:
             if not request.get("initialize"):
                 return
             _send({"event": "progress", "stage": stage})
-            print(f"Hot60: {stage}", file=sys.stderr, flush=True)
+            print(f"视觉模型: {stage}", file=sys.stderr, flush=True)
 
-        # 长时间未返回时保留 Python 栈，区分接收图像、权重加载和双分支推理。
+        # 长时间未返回时保留 Python 栈，区分接收图像、权重加载和推理。
         faulthandler.dump_traceback_later(20.0, repeat=True, file=sys.stderr)
         try:
             rgb_bytes = sys.stdin.buffer.read(request["rgb_length"]) if "rgb_length" in request else None
@@ -34,13 +34,14 @@ def main() -> int:
                 if model is None:
                     progress("importing")
                     from PIL import Image
-                    from robot_nav.perception.models.hot60.model import Hot60
+                    from robot_nav.perception.models.vision.model import VisionModel
 
-                    model = Hot60(
+                    model = VisionModel(
                         model_dir=Path(request["model_dir"]),
                         classes=tuple(request["classes"]),
                         device=request["device"],
                         confidence=request["confidence"],
+                        enable_scene=request["enable_scene"],
                         on_stage=progress,
                     )
                     progress("ready")
@@ -48,7 +49,7 @@ def main() -> int:
                     result = {"selection": model.selection}
                 else:
                     image = Image.frombytes("RGB", (request["width_px"], request["height_px"]), rgb_bytes)
-                    result = model.infer(image)
+                    result = model.infer(image, classify_scene=request["classify_scene"])
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
             result = {"error": str(exc) or type(exc).__name__}

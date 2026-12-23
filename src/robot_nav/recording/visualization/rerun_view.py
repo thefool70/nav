@@ -402,7 +402,7 @@ class RerunVisualizer:
         """显示历史画面定位结果，不沿用上一条运动命令。"""
         event = self._object_progress
         phase = "localizing_object"
-        method = event.get("target_source", "Hot60")
+        method = event.get("target_source", "Hot62 R3")
         stage = "finished" if event["event"] == "object_localized" else "starting"
         elapsed = event.get("duration_s", 0.0)
         pose = event["robot_pose"]
@@ -435,7 +435,7 @@ class RerunVisualizer:
         frame, observation = event["observation_frame"], event["observation"]
         image = np.array(frame.rgb, dtype=np.uint8, copy=True)
         _draw_bbox_outline(image, observation.bbox_norm, BBOX_RGB)
-        self._log("model/hot60/localization", self._rr.Image(image), self._rr.AnyValues(
+        self._log("model/hot62/localization", self._rr.Image(image), self._rr.AnyValues(
             job_id=event["job_id"], capture_time_s=frame.timestamp_s, source=event["target_source"],
             class_text=observation.class_text, confidence=observation.confidence,
         ))
@@ -833,7 +833,7 @@ def _send_default_blueprint(
         rrb.TextDocumentView(origin="/chassis/status", name="Chassis"),
         panel_view(origin="/navigation/status", name="Status"),
         rrb.Spatial2DView(
-            origin="/model/hot60/localization",
+            origin="/model/hot62/localization",
             name="Localization box",
         ),
         rrb.TextDocumentView(origin="/model/perception/summary", name="Perception"),
@@ -844,7 +844,7 @@ def _send_default_blueprint(
     )
     sidebar = rrb.Vertical(
         rrb.Tabs(
-            rrb.Spatial2DView(origin="/observations/focus", name="Hot60 detections"),
+            rrb.Spatial2DView(origin="/observations/focus", name="Hot62 R3 detections"),
             rrb.Spatial2DView(origin="/camera/rgb", name="Live camera"),
             active_tab=0,
         ),

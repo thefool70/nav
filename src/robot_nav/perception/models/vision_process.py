@@ -1,4 +1,4 @@
-"""Hot60 常驻进程；RGB 管道、阶段进度与超时收尾。"""
+"""视觉模型常驻进程；RGB 管道、阶段进度与超时收尾。"""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from robot_nav.perception.snapshots import BufferedScanImage
 
 
 @dataclass(frozen=True)
-class Hot60Config:
-    """Hot60 的运行环境与视频采样频率；扫描图另外按需检测一次。"""
+class VisionConfig:
+    """视觉模型的运行环境与视频采样频率；扫描图另外按需检测一次。"""
 
     python_executable: str
     device: str
@@ -27,25 +27,26 @@ class Hot60Config:
     timeout_s: float
     frequency_hz: float
     confidence: float
+    enable_scene: bool
 
 
-class Hot60Closed(RuntimeError):
+class VisionClosed(RuntimeError):
     """主动关闭时唤醒正在等待的后台推理，不产生虚假的扫描结果。"""
 
 
-class Hot60Process:
-    """持有一个 Hot60 进程，扫描和视频请求通过互斥锁串行执行。"""
+class VisionProcess:
+    """持有一个视觉模型进程，扫描和视频请求通过互斥锁串行执行。"""
 
-    def __init__(self, config: Hot60Config, classes: Tuple[str, ...]):
+    def __init__(self, config: VisionConfig, classes: Tuple[str, ...]):
         root = Path("data/run_logs")
         root.mkdir(parents=True, exist_ok=True)
         directory = Path(tempfile.mkdtemp(prefix="semantic-", dir=root)).resolve()
-        self.log_path = directory / "models/hot60.log"
+        self.log_path = directory / "models/vision.log"
         self._config = config
         # 进程意外退出后，下次请求可以用同一组参数重新装载模型。
         self._model_params = {
             "classes": classes, "model_dir": str(config.model_dir.resolve()),
-            "device": config.device, "confidence": config.confidence,
+            "enable_scene": config.enable_scene, "device": config.device, "confidence": config.confidence,
         }
         self._process = None
         self._requests = None
@@ -55,23 +56,27 @@ class Hot60Process:
         self._closed = threading.Event()
 
     def initialize(self):
-        """在创建设备前校验两份权重并预热一次双分支推理。"""
+        """在创建设备前校验并预热本次任务需要的模型。"""
         return self._request({"initialize": True})["selection"]
 
-    def infer(self, image: BufferedScanImage) -> Tuple[Tuple[TargetObservation, ...], ScenePrediction]:
-        """同一请求返回按分数降序排列的任务相关实例，以及该帧的场景判断。"""
-        result = self._request(
-            {"width_px": image.width_px, "height_px": image.height_px},
-            rgb_bytes=image.rgb_bytes,
-        )
-        objects = tuple(TargetObservation(
-            bbox_norm=tuple(item["bbox_norm"]), class_text=item["class_text"], confidence=item["confidence"],
-        ) for item in result["observations"])
-        return objects, ScenePrediction(**result["scene"])
+    def detect(self, image: BufferedScanImage) -> Tuple[TargetObservation, ...]:
+        """普通扫描和视频只请求物体检测。"""
+        return _observations(self._infer(image, classify_scene=False))
+
+    def scene_view(self, image: BufferedScanImage) -> Tuple[Tuple[TargetObservation, ...], ScenePrediction]:
+        """环视在同一张图上取 R3 关联物体和场景分类结果。"""
+        result = self._infer(image, classify_scene=True)
+        return _observations(result), ScenePrediction(**result["scene"])
 
     def close(self):
         self._closed.set()
         self._stop()
+
+    def _infer(self, image: BufferedScanImage, *, classify_scene: bool):
+        return self._request(
+            {"width_px": image.width_px, "height_px": image.height_px, "classify_scene": classify_scene},
+            rgb_bytes=image.rgb_bytes,
+        )
 
     def _request(self, payload, *, rgb_bytes=None):
         """串行请求模型；RGB 和结果走管道，磁盘仅保留模型错误日志。"""
@@ -80,13 +85,13 @@ class Hot60Process:
 
         def report(stage, elapsed):
             if payload.get("initialize"):
-                print(f"Hot60 初始化：{stage} ({elapsed:.1f}s)", flush=True)
+                print(f"视觉模型初始化：{stage} ({elapsed:.1f}s)", flush=True)
 
         if not self._request_lock.acquire(timeout=self._config.timeout_s):
-            raise TimeoutError("等待 Hot60 上一帧超时")
+            raise TimeoutError("等待视觉模型上一帧超时")
         try:
             if self._closed.is_set():
-                raise Hot60Closed("Hot60 进程已关闭")
+                raise VisionClosed("视觉模型进程已关闭")
             request = {**self._model_params, **payload}
             if rgb_bytes is not None:
                 request["rgb_length"] = len(rgb_bytes)
@@ -100,7 +105,7 @@ class Hot60Process:
             while not self._closed.is_set():
                 elapsed = time.monotonic() - started
                 if elapsed >= self._config.timeout_s:
-                    raise RuntimeError(f"Hot60 在 {stage} 超时（{elapsed:.1f}s）")
+                    raise RuntimeError(f"视觉模型在 {stage} 超时（{elapsed:.1f}s）")
                 try:
                     message = messages.get(timeout=min(0.2, self._config.timeout_s - elapsed))
                 except Empty:
@@ -110,9 +115,9 @@ class Hot60Process:
                     continue
                 if message is None:
                     code = process.poll()
-                    raise RuntimeError(f"Hot60 进程在 {stage} 退出或输出中断（code={code}）")
+                    raise RuntimeError(f"视觉模型进程在 {stage} 退出或输出中断（code={code}）")
                 if isinstance(message, Exception):
-                    raise RuntimeError(f"Hot60 管道通信失败：{message}") from message
+                    raise RuntimeError(f"视觉模型管道通信失败：{message}") from message
                 if message["event"] == "result":
                     if message["result"].get("error"):
                         raise RuntimeError(message["result"]["error"])
@@ -120,12 +125,12 @@ class Hot60Process:
                 stage = message["stage"]
                 report(stage, elapsed)
                 last_report = elapsed
-            raise Hot60Closed("Hot60 进程已关闭")
+            raise VisionClosed("视觉模型进程已关闭")
         except (OSError, ValueError, RuntimeError) as exc:
             if self._closed.is_set():
-                raise Hot60Closed("Hot60 进程已关闭") from exc
+                raise VisionClosed("视觉模型进程已关闭") from exc
             self._stop()
-            raise RuntimeError(f"Hot60 {stage} 失败：{exc}。日志 {self.log_path}") from exc
+            raise RuntimeError(f"视觉模型 {stage} 失败：{exc}。日志 {self.log_path}") from exc
         finally:
             self._request_lock.release()
 
@@ -149,13 +154,13 @@ class Hot60Process:
         self._requests, self._messages = Queue(), Queue()
         with self.log_path.open("a") as log:
             self._process = subprocess.Popen(
-                [self._config.python_executable, "-u", "-m", "robot_nav.perception.models.hot60_worker"],
+                [self._config.python_executable, "-u", "-m", "robot_nav.perception.models.vision_worker"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                 env=environment,
             )
         threading.Thread(
             target=_exchange_messages, args=(self._process, self._requests, self._messages), daemon=True,
-            name="hot60-io",
+            name="vision-io",
         ).start()
         return self._process, self._requests, self._messages
 
@@ -178,6 +183,12 @@ class Hot60Process:
                     process.wait(timeout=1.0)
                 except subprocess.TimeoutExpired:
                     pass
+
+
+def _observations(result) -> Tuple[TargetObservation, ...]:
+    return tuple(TargetObservation(
+        bbox_norm=tuple(item["bbox_norm"]), class_text=item["class_text"], confidence=item["confidence"],
+    ) for item in result["observations"])
 
 
 def _exchange_messages(process, requests, messages):

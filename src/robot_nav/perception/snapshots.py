@@ -1,4 +1,4 @@
-"""内存快照固定同帧 RGB-D、位姿、标定和 Hot60 结果，由队列持有与释放。"""
+"""内存快照固定同帧 RGB-D、位姿、标定和 Hot62 R3 结果，由队列持有与释放。"""
 
 from __future__ import annotations
 

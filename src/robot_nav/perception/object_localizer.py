@@ -46,7 +46,7 @@ def localize_object(
                   "map_frame_id": frame.obstacle_map.frame_id, "timestamp_s": frame.timestamp_s})
     bbox_norm = observation.bbox_norm
     estimate = _estimate_from_depth(frame, bbox_norm)
-    target_source, method = "hot60_bbox", "rgbd"
+    target_source, method = "hot62_bbox", "rgbd"
     reason = estimate.reason
     if estimate.target_world_xy is None:
         estimate = _estimate_from_obstacle(frame, bbox_norm)
