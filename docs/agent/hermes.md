@@ -134,7 +134,7 @@ cd /home/hri/data_publisher
 
 ### 新增障碍与停车复核
 
-1. `_motion_scan` 独立请求 `get_laser_scan()`，不等建图快照，不裁相机视场。`motion_blockage.py::new_front_obstacle` 按扫描位姿筛选车前 0–0.5 m、左右各 `clearance_m`（0.36 m），且出发图为自由的点。每个角度只计一次。取 5 cm 内含自身至少 3 点的最近命中，抛出 `_NewObstacle` 立即取消。
+1. `_motion_scan` 独立请求 `get_laser_scan()`，不等建图快照，不裁相机视场。`motion_blockage.py::new_front_obstacle` 按扫描位姿筛选车前 `0 < forward <= LOOKAHEAD_M`（1 m）、左右各 `clearance_m`（0.36 m），且出发图为自由的点。每个角度只计一次。取 5 cm 内含自身至少 3 点的最近命中，抛出 `_NewObstacle` 立即取消。
 2. 停稳后 `_confirm_obstacle` 重新请求激光。`obstacle_state` 在触发点的世界坐标半径 10 cm 内复核，成组新命中为 `PRESENT`。`HermesLaserScan` 没有物理帧序号，按本机单调接收时刻累计 3 s。相邻采样间隔超过 1 s 或证据不足都重计。
 3. `CLEAR` 要求圆内无命中，至少 3 条激光穿过距圆心 5 cm 内的区域且测到远端以外，覆盖圆心两侧，至少一条距圆心不超过 2.5 cm，中央区域无遮挡。若车前还有其他新增障碍，换点重新计时。其余情况为 `UNKNOWN`。总复核时限为 3 s 加 `request_timeout_s`，换点不延长时限。
 

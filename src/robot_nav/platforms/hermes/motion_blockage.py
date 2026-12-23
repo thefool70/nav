@@ -15,7 +15,7 @@ from robot_nav.interfaces.types import ObstacleMap, Pose2D
 from robot_nav.platforms.hermes.rest_client import HermesLaserScan
 
 
-LOOKAHEAD_M = 0.5
+LOOKAHEAD_M = 1.0
 MIN_BEAMS = 3
 NEIGHBOR_M = 0.05
 OBSTACLE_RADIUS_M = 0.10
