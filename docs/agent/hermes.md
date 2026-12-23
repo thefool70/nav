@@ -118,34 +118,40 @@ cd /home/hri/data_publisher
 
 - 目标命中时检查 `stop_requested`。正常轮询可被唤醒，`HermesStopRequested` 退出整条运动命令，`adapter.py::_send_relative_pose` 调用 `stop()`。终态等待和 `_wait_for_stopped_pose` 必须完成，失败向上传播。不要把指令终态当成已确认停稳。
 - `pipeline/navigation_loop.py::_send` 按 `ActionConstraint.REQUIRE_KNOWN_PATH` 传递决策地图和 `reference_pose=frame.pose`。`HermesAdapter._dispatch_pose` 用参考位姿还原世界目标与 yaw，最新位姿用于判断剩余位移。对照 `cycle_decision.result.command.target_world_xy`、`hermes_action.message` 中的 `target` 和 `final_pose`。启动前移、扫描转向走普通接口。
-- `motion_executor.py::_monitor_action` 在执行中的 MoveTo（`status=1`）先查原始激光，再读位姿，依次检查剩余路径、稳定到位和停滞。进度输出节流不影响检查。空路径不妨碍停车，也不触发重发。读取异常走取消流程。路径在 Action 创建后才可用，取消前可能已经移动。
+- `motion_executor.py::_monitor_action` 先读位姿和实时剩余路径。执行中的 MoveTo（`status=1`）再按原规划检查激光，最后判断稳定到位和停滞。日志节流不影响检查。路径在 Action 创建后才可用，取消前可能已经移动。读取异常走取消流程。
 - `_check_known_space_path` 将当前位置接在底盘返回路径前，先查人工墙净空，再对受约束动作调用 `interfaces/geometry.py::measure_unknown_path_length`。只按选点快照，`None` 和地图外都算未知。每次轮询重新累加所有未知段，超过 `max_unknown_path_m + 1e-9` 才拒绝，默认上限 1.5 m。
 - `grid_intervals` 按格边交点切分路径。沿边时任一侧未知就计一次，仅触格角无长度。忽略不超过 1e-10 格的浮点伪区间，避免误选首个未知入口。墙穿越检查用同一切分规则和初始格网索引，包含负行列号。路径碰到已有墙时取消并报告 `MotionBlockedError`，不新增墙。
 
 ## 人工墙的状态与日志
 
 - `adapter.py::_dispatch_pose` 首次下发平移前固定 `departure_map`，用于判断新增障碍和墙的延伸边界。检查未知路径用选点时的 `known_space_map`。启动前移也有出发图，但没有选点图。
-- `motion_executor.py::move_to` 为每次下发创建独立的 `motion_blockage.py::TranslationMonitor`，记录位姿窗口和第一条有长度的路径。绕行不改写首条路径。
+- `motion_executor.py::move_to` 为每次下发创建独立的 `motion_blockage.py::TranslationMonitor`。`observe_path` 只在执行中记录第一条有长度的世界折线，跳过零长段，保存各段的单位方向和起止里程。首次有效路径返回前不触发新增障碍停车。后续空路径、暂停和改道都不覆盖记录。
+
+### 普通停滞与停止确认
+
 - 仅执行中用 REST 位姿和本机单调时间算窗口首尾净平移，暂停清空窗口。默认满 3 s 且小于 0.25 m 时抛出 `_ActionStalledError`。已进入到位保持时优先交接。
-- `TranslationMonitor.observe_initial_turn` 只在 MoveTo 创建后前 5 s、有路径、正在执行且尚无有效平移时生效。首个距当前位置至少 0.30 m 的路径点用于定向，短路径用末点，末点不足 0.05 m 时等待可用路径。锁定后不跟随重规划，独立于建墙的 `original_path`。
+- `TranslationMonitor.observe_initial_turn` 只在 MoveTo 创建后前 5 s、有路径、正在执行且尚无有效平移时生效。首个距当前位置至少 0.30 m 的路径点用于定向，短路径用末点，末点不足 0.05 m 时等待可用路径。锁定后不跟随重规划。此方向只用于判断起步转向进展。
 - 起始角差 ≥ 45° 时，每比上次计入的误差再缩小 ≥ 5° 就清空窗口，从当前帧重新采样。角差 ≤ 15° 即退出。达到 `action_stall_translation_m`（默认 0.02 m）也会退出，暂停不重开 5 s 期限。无有效转向时照常计时，最后一次重计后仍需完整的 3 s 窗口。
 - 进度日志里的 `align_error` 是采样时的对准误差，`window` 是平移窗口时长。转向不更新 MoveTo 的 `last_motion_s`，因此 `still` 可能长于 `window`，也不会因为转向就允许到位交接。
 - `cancel_active_action` 等待原 ID 进入终态（`status=4`）。新增障碍和普通平移停滞还需 `_wait_for_stopped_pose` 确认相隔一次轮询的位移、转角都低于进展阈值（默认 0.2 s、0.02 m、1°）。等待受 `request_timeout_s` 限制。
 
 ### 新增障碍与停车复核
 
-1. `_motion_scan` 独立请求 `get_laser_scan()`，不等建图快照，不裁相机视场。`motion_blockage.py::new_front_obstacle` 按扫描位姿筛选车前 `0 < forward <= LOOKAHEAD_M`（1 m）、左右各 `clearance_m`（0.36 m），且出发图为自由的点。每个角度只计一次。取 5 cm 内含自身至少 3 点的最近命中，抛出 `_NewObstacle` 立即取消。
-2. 停稳后 `_confirm_obstacle` 重新请求激光。`obstacle_state` 在触发点的世界坐标半径 10 cm 内复核，成组新命中为 `PRESENT`。`HermesLaserScan` 没有物理帧序号，按本机单调接收时刻累计 3 s。相邻采样间隔超过 1 s 或证据不足都重计。
-3. `CLEAR` 要求圆内无命中，至少 3 条激光穿过距圆心 5 cm 内的区域且测到远端以外，覆盖圆心两侧，至少一条距圆心不超过 2.5 cm，中央区域无遮挡。若车前还有其他新增障碍，换点重新计时。其余情况为 `UNKNOWN`。总复核时限为 3 s 加 `request_timeout_s`，换点不延长时限。
+1. `_motion_scan` 独立请求原始激光，不裁相机视场。`TranslationMonitor.new_path_obstacle` 用 `scan.pose` 把车身中心投影到首条规划，取投影里程之后最多 `LOOKAHEAD_M`（0.8 m）的路段，截止于路径终点。到折线的距离须不超过 `clearance_m`（0.36 m）。用路径长度截取，激光斜距可能超过 0.8 m。
+2. `_PathWindow.is_new_hit` 查首次出发图的自由格和上述范围。不同角度分别计数，5 cm 内含自身至少 3 点，取离车最近的成组命中。`_NewObstacle` 立即触发取消，`PathObstacle` 保留世界位置、命中段方向和检测范围。
+3. 停稳后 `_confirm_obstacle` 使用新请求复核固定位置。`obstacle_state` 要求半径 10 cm 内且仍在触发范围的成组命中才算 `PRESENT`。按本机单调接收时刻累计 3 s，采样间隔超过 1 s 或证据不明就重计。`HermesLaserScan` 没有物理帧序号。
+4. `CLEAR` 要求圆内无命中、中央无遮挡。至少 3 束测到圆后方，经过距圆心 5 cm 内的两侧，其中至少一束距圆心不超过 2.5 cm。再用同帧激光从停稳位置沿原规划重新取 0.8 m 检查。发现其他新增障碍则换点重计。证据不足为 `UNKNOWN`，不允许重发。总复核时限为 3 s 加 `request_timeout_s`，换点不延长时限。
 
 | 条件 | 取消后的反馈 |
 | --- | --- |
-| 新增障碍持续 3 s | `TranslationMonitor.wall_at_obstacle` 取最近原路径段的方向为墙法向，朝向受阻一侧。无有效路径则跳过建墙。均报 `MotionBlockedError`（`PATH_BLOCKED`），不重发 |
+| 新增障碍持续 3 s | `PathObstacle.wall_at` 沿命中段确定墙法向，朝向受阻一侧。反馈 `MotionBlockedError`（`PATH_BLOCKED`），不重发 |
 | 确认消失 / 普通停滞 | 分别报 `ObstacleCleared` / `MotionStalledError`，共用一次重发机会 |
 | 未知路径超限 | 确认终态后按超限规划的 `first_unknown_entry` 建墙，保留 `MotionPathUnknownError` |
 | 取消、终态确认、停稳确认或采集失败，整帧无有效测距，复核超时 | 中止运行，不写墙、不重发 |
 
-`_dispatch_pose` 仅在首次 `move_to` 捕获两种可重发反馈。重查健康、定位、当前位姿和激光时效。已在位置容差内则跳过平移，仍复核最终朝向。重发保留原世界目标、选点图和首次出发图，重建位移窗口和首条规划路径。按同一周期的 `hermes_action.message` 对照两个 Action ID、`前方新增障碍`、`已取消并确认终态`、`停车复核` 和 `重发一次原目标`。
+`_dispatch_pose` 仅在首次 `move_to` 捕获两种可重发反馈。重查健康、定位和当前位姿。已在位置容差内则跳过平移，仍复核最终朝向。重发前检查激光时效，保留原世界目标、选点图和首次出发图，重建位移窗口和首条规划路径。
+
+对照 `hermes_action.message` 中的 Action ID、`原路径新增障碍`、`已取消并确认终态`、`停车复核` 和 `重发一次原目标`。日志中的“沿路径前方”是相对车身投影点的里程差，“距路径”是到命中路段的距离。换点时以最后一次开始计时的坐标核对建墙参考点。
 
 ### 人工墙落图
 

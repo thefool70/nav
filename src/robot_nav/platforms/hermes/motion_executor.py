@@ -20,7 +20,7 @@ from robot_nav.interfaces.geometry import (
 from robot_nav.interfaces.types import ObstacleMap, Pose2D
 from robot_nav.platforms.hermes.config import HermesConfig, is_finite_number
 from robot_nav.platforms.hermes.motion_blockage import (
-    ObstacleState, TranslationMonitor, new_front_obstacle, obstacle_state,
+    ObstacleState, PathObstacle, TranslationMonitor, obstacle_state,
 )
 from robot_nav.platforms.hermes.rest_client import (
     HermesActionError, HermesLaserScan, HermesRestClient, HermesStopRequested, resolve_action_name,
@@ -54,11 +54,15 @@ class _ActionStalledError(RuntimeError):
 
 
 class _NewObstacle(RuntimeError):
-    """把触发停车的固定世界位置交给取消后的复核流程。"""
+    """将触发停车的位置和路段交给取消后的复核流程。"""
 
-    def __init__(self, action_id: int, center: WorldPoint):
-        super().__init__(f"Hermes Action #{action_id} 前方新增障碍 ({center[0]:.3f}, {center[1]:.3f})")
-        self.center = center
+    def __init__(self, action_id: int, obstacle: PathObstacle):
+        x, y = obstacle.center
+        super().__init__(
+            f"Hermes Action #{action_id} 原路径新增障碍 ({x:.3f}, {y:.3f})，"
+            f"沿路径前方 {obstacle.ahead_m:.3f} m，距路径 {obstacle.offset_m:.3f} m"
+        )
+        self.obstacle = obstacle
 
 
 class ObstacleCleared(RecoverableMotionError):
@@ -244,15 +248,11 @@ class HermesMotionExecutor:
                 if isinstance(exc, _ActionStalledError):
                     raise MotionStalledError(detail) from exc
 
-                obstacle = self._confirm_obstacle(exc.center, move.departure_map)
-                self.check_stop_requested()
-                wall_at = move.wall_at_obstacle(obstacle, stopped_pose)
-                if wall_at is None:
-                    self._report_action_progress("持续受阻，但没有可用于确定墙方向的规划路径，跳过建墙。")
-                else:
-                    self._commit_wall(move, stopped_pose, wall_at, "新增障碍持续受阻")
+                obstacle = self._confirm_obstacle(move, exc.obstacle)
+                self._commit_wall(move, stopped_pose, obstacle.wall_at(stopped_pose), "原路径持续受阻")
+                x, y = obstacle.center
                 raise MotionBlockedError(
-                    f"Hermes Action #{action_id} 停稳后确认 ({obstacle[0]:.3f}, {obstacle[1]:.3f}) 持续受阻"
+                    f"Hermes Action #{action_id} 停稳后确认原路径 ({x:.3f}, {y:.3f}) 持续受阻"
                 ) from exc
             if move is not None and isinstance(exc, MotionPathUnknownError) and move.unknown_entry is not None:
                 self._commit_wall(move, self._client.get_pose(), move.unknown_entry, "路径未知长度超限")
@@ -294,12 +294,8 @@ class HermesMotionExecutor:
         move: Optional[TranslationMonitor],
         target_yaw: Optional[float],
     ) -> None:
-        """移动中先查车前新增障碍，再检查剩余路径、到位和停滞。"""
+        """实时路径检查已有墙与未知路段，首条有效路径检查新增障碍。"""
         self._check_frame_error()
-        if move is not None and status == 1:
-            center = new_front_obstacle(self._motion_scan(), move.departure_map)
-            if center is not None:
-                raise _NewObstacle(action_id, center)
         self.check_stop_requested()
         pose = self._client.get_pose()
         self.check_stop_requested()
@@ -308,6 +304,12 @@ class HermesMotionExecutor:
         path, measurement = (), None
         if move is not None:
             path, measurement = self._check_known_space_path(action_id, move, pose)
+            if status == 1:
+                # 只在本次 MoveTo 已开始执行后锁定路径，避免把交接前的路线当成新路线。
+                move.observe_path(path)
+                obstacle = move.new_path_obstacle(self._motion_scan())
+                if obstacle is not None:
+                    raise _NewObstacle(action_id, obstacle)
         self.check_stop_requested()
         moved_m = math.hypot(
             pose.x_m - state.last_motion_pose.x_m,
@@ -455,7 +457,6 @@ class HermesMotionExecutor:
             # 规划尚未发布路径时继续等待，不能据此判定目标不可达。
             return (), None
         path_world_xy = ((pose.x_m, pose.y_m),) + remaining_path
-        move.observe_path(path_world_xy)
         self._report_motion_plan(move.target_world_xy, path_world_xy)
         wall_crossing = self._first_wall_crossing(path_world_xy)
         if wall_crossing is not None:
@@ -510,7 +511,7 @@ class HermesMotionExecutor:
             raise RuntimeError("Hermes 激光没有有效测距，停止导航")
         return scan
 
-    def _confirm_obstacle(self, center: WorldPoint, departure_map: ObstacleMap) -> WorldPoint:
+    def _confirm_obstacle(self, move: TranslationMonitor, obstacle: PathObstacle) -> PathObstacle:
         """停稳后独立计时。只接受连续命中或明确穿过原位置的测距，不把失去观测当作消失。"""
         previous = time.monotonic()
         deadline = previous + OBSTACLE_CONFIRMATION_S + self.config.request_timeout_s
@@ -521,22 +522,26 @@ class HermesMotionExecutor:
             now = time.monotonic()
             if now > deadline:
                 break
-            evidence = obstacle_state(scan, center, departure_map)
+            evidence = obstacle_state(scan, obstacle)
             if evidence is ObstacleState.PRESENT:
                 if since is None or now - previous > MAX_CONFIRMATION_GAP_S:
                     since = now
-                    self._report_action_progress(f"停车复核 ({center[0]:.3f}, {center[1]:.3f}) 开始计时。")
+                    x, y = obstacle.center
+                    self._report_action_progress(
+                        f"停车复核 ({x:.3f}, {y:.3f}) 开始计时，"
+                        f"沿路径前方 {obstacle.ahead_m:.3f} m，距路径 {obstacle.offset_m:.3f} m。"
+                    )
                 if now - since >= OBSTACLE_CONFIRMATION_S:
                     self._report_action_progress(f"停车复核确认新增障碍连续存在 {now - since:.2f} 秒。")
-                    return center
+                    return obstacle
             else:
                 since = None
                 if evidence is ObstacleState.CLEAR:
-                    # 原位置已清空时，车头别处仍有新障碍也不能贸然重发。
-                    other = new_front_obstacle(scan, departure_map)
+                    # 沿同一条原路径检查停稳后前方的通道，换点时重新计时。
+                    other = move.new_path_obstacle(scan)
                     if other is None:
                         raise ObstacleCleared("停车复核确认新增障碍已消失")
-                    center = other
+                    obstacle = other
             previous = now
             delay = min(interval_s, deadline - now)
             if self._stop_requested is None:

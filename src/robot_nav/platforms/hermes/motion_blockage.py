@@ -1,4 +1,4 @@
-"""MoveTo 前方新增障碍、固定位置复核、平移进度与建墙方向。"""
+"""MoveTo 原规划路径上的新增障碍、停车复核与平移进度。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from robot_nav.interfaces.types import ObstacleMap, Pose2D
 from robot_nav.platforms.hermes.rest_client import HermesLaserScan
 
 
-LOOKAHEAD_M = 1.0
+LOOKAHEAD_M = 0.8
 MIN_BEAMS = 3
 NEIGHBOR_M = 0.05
 OBSTACLE_RADIUS_M = 0.10
@@ -31,23 +31,75 @@ class ObstacleState(Enum):
     UNKNOWN = auto()
 
 
-def new_front_obstacle(scan: HermesLaserScan, departure_map: ObstacleMap) -> Optional[WorldPoint]:
-    """只看车前通道内、出发时已知自由的原始测距。取有相邻波束支持的最近命中。"""
-    hits = {}
-    for distance, angle in scan.points:
-        forward, left = distance * math.cos(angle), distance * math.sin(angle)
-        if 0 < forward <= LOOKAHEAD_M and abs(left) <= departure_map.clearance_m:
-            xy = robot_point_to_world((forward, left), scan.pose)
-            if _was_free(departure_map, xy):
-                hits[wrap_angle(angle)] = xy
-    return _supported_hit(hits, (scan.pose.x_m, scan.pose.y_m))
+@dataclass(frozen=True)
+class PathObstacle:
+    """停车复核保留命中位置、方向和当时检查的路径范围，避免制动位移改变判断。"""
+
+    center: WorldPoint
+    heading_rad: float
+    ahead_m: float
+    offset_m: float
+    window: _PathWindow
+
+    def wall_at(self, stopped_pose: Pose2D) -> Pose2D:
+        """沿命中段定向。法向朝向障碍一侧，避免留净空时把墙推到车后。"""
+        x, y = self.center
+        heading = self.heading_rad
+        forward = (x - stopped_pose.x_m) * math.cos(heading) + (y - stopped_pose.y_m) * math.sin(heading)
+        if forward < 0:
+            heading = wrap_angle(heading + math.pi)
+        return Pose2D(x, y, heading)
 
 
-def obstacle_state(
-    scan: HermesLaserScan, center: WorldPoint, departure_map: ObstacleMap,
-) -> ObstacleState:
+@dataclass(frozen=True)
+class _Segment:
+    """首条规划中的非零路段。起止里程从本次规划起点累计，单位为米。"""
+
+    start: WorldPoint
+    ux: float
+    uy: float
+    begin_m: float
+    end_m: float
+
+
+@dataclass(frozen=True)
+class _PathWindow:
+    """固定在原规划上的一段通道。首次检测和停车复核共用同一范围与出发图。"""
+
+    segments: Tuple[_Segment, ...]
+    begin_m: float
+    end_m: float
+    departure_map: ObstacleMap
+
+    def is_new_hit(self, xy: WorldPoint) -> bool:
+        row, col = world_to_nearest_grid_cell(xy, self.departure_map)
+        grid = self.departure_map.occupancy
+        if not (0 <= row < len(grid) and 0 <= col < len(grid[row]) and grid[row][col] == 0.0):
+            return False
+        along, offset, _ = _project(xy, self.segments)
+        return self.begin_m < along <= self.end_m and offset <= self.departure_map.clearance_m
+
+
+def _project(point: WorldPoint, segments: Tuple[_Segment, ...]) -> Tuple[float, float, _Segment]:
+    """返回沿线里程、离折线距离和最近路段。拐点可落在端点，末端以外保留超出的里程。"""
+    best_distance = math.inf
+    for segment in segments:
+        dx, dy = point[0] - segment.start[0], point[1] - segment.start[1]
+        along = segment.begin_m + dx * segment.ux + dy * segment.uy
+        across = dx * segment.uy - dy * segment.ux
+        clamped = min(segment.end_m, max(segment.begin_m, along))
+        distance = math.hypot(across, along - clamped)
+        if distance < best_distance:
+            best_distance = distance
+            best_segment = segment
+            # 最后一段不向目标以外增加半圆形检测区。
+            best_along = max(clamped, along) if segment is segments[-1] else clamped
+    return best_along, best_distance, best_segment
+
+
+def obstacle_state(scan: HermesLaserScan, obstacle: PathObstacle) -> ObstacleState:
     """从每次扫描的位姿看同一世界位置。缺测、被遮挡或只擦过边缘都不能证明通道已清空。"""
-    x, y = world_point_to_robot(center, scan.pose)
+    x, y = world_point_to_robot(obstacle.center, scan.pose)
     hits, through = {}, set()
     occluded = False
     for distance, angle in scan.points:
@@ -61,7 +113,7 @@ def obstacle_state(
         if abs(distance - along) <= half:
             occluded = True
             xy = robot_point_to_world((distance * dx, distance * dy), scan.pose)
-            if _was_free(departure_map, xy):
+            if obstacle.window.is_new_hit(xy):
                 hits[wrap_angle(angle)] = xy
         elif abs(across) <= OBSTACLE_RADIUS_M / 2:
             if distance > along + half:
@@ -69,7 +121,7 @@ def obstacle_state(
             else:
                 occluded = True
 
-    if _supported_hit(hits, center) is not None:
+    if _supported_hit(hits, obstacle.center) is not None:
         return ObstacleState.PRESENT
     # 穿透的射线要覆盖圆心两侧，并且至少一束经过中央，单侧可见不足以判空。
     if (
@@ -89,12 +141,6 @@ def _supported_hit(hits: dict[float, WorldPoint], origin: WorldPoint) -> Optiona
     return None
 
 
-def _was_free(departure_map: ObstacleMap, xy: WorldPoint) -> bool:
-    row, col = world_to_nearest_grid_cell(xy, departure_map)
-    grid = departure_map.occupancy
-    return 0 <= row < len(grid) and 0 <= col < len(grid[row]) and grid[row][col] == 0.0
-
-
 @dataclass
 class TranslationMonitor:
     """选点图约束未知路径，首次出发图用于识别新障碍和延伸墙。每次平移独立记录位姿和规划。"""
@@ -102,7 +148,7 @@ class TranslationMonitor:
     target_world_xy: WorldPoint
     known_space_map: Optional[ObstacleMap]
     departure_map: ObstacleMap
-    original_path: Tuple[WorldPoint, ...] = ()
+    _original_path: Tuple[_Segment, ...] = field(default=(), init=False)
     # 未知路径超限时保留触发超限的路线入口，确认终止后才写墙。
     unknown_entry: Optional[Pose2D] = None
     _poses: deque[Tuple[float, WorldPoint]] = field(default_factory=deque, init=False)
@@ -110,9 +156,45 @@ class TranslationMonitor:
     _last_alignment_error: Optional[float] = field(default=None, init=False)
 
     def observe_path(self, path: Tuple[WorldPoint, ...]) -> None:
-        """保留首条有长度的规划，仅用于确定受阻后的墙朝向。"""
-        if not self.original_path and any(point != path[0] for point in path[1:]):
-            self.original_path = path
+        """只保存本次 MoveTo 的首条有效折线，后续绕行和短暂空路径都不覆盖它。"""
+        if self._original_path:
+            return
+        segments = []
+        along = 0.0
+        for start, end in zip(path, path[1:]):
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            length = math.hypot(dx, dy)
+            if length > 0:
+                segments.append(_Segment(start, dx / length, dy / length, along, along + length))
+                along += length
+        self._original_path = tuple(segments)
+
+    def new_path_obstacle(self, scan: HermesLaserScan) -> Optional[PathObstacle]:
+        """从扫描位姿在原路线上的投影向前看，车头转动只改变激光到世界坐标的变换。"""
+        if not self._original_path:
+            return None
+        robot = (scan.pose.x_m, scan.pose.y_m)
+        start, deviation, _ = _project(robot, self._original_path)
+        end = min(start + LOOKAHEAD_M, self._original_path[-1].end_m)
+        if start >= end:
+            return None
+        segments = tuple(s for s in self._original_path if s.end_m > start and s.begin_m < end)
+        window = _PathWindow(segments, start, end, self.departure_map)
+        # 扫描位置可能已偏离原路线。以三角不等式排除肯定够不到通道的远点。
+        max_range = deviation + (end - start) + self.departure_map.clearance_m
+        hits = {}
+        for distance, angle in scan.points:
+            if distance > max_range:
+                continue
+            xy = robot_point_to_world((distance * math.cos(angle), distance * math.sin(angle)), scan.pose)
+            if window.is_new_hit(xy):
+                hits[wrap_angle(angle)] = xy
+
+        center = _supported_hit(hits, robot)
+        if center is None:
+            return None
+        along, offset, segment = _project(center, segments)
+        return PathObstacle(center, math.atan2(segment.uy, segment.ux), along - start, offset, window)
 
     def observe_initial_turn(
         self, path: Tuple[WorldPoint, ...], start_yaw: float, yaw: float,
@@ -151,23 +233,3 @@ class TranslationMonitor:
             self._poses.popleft()
         start_s, start_xy = self._poses[0]
         return now_s - start_s, math.dist(start_xy, xy)
-
-    def wall_at_obstacle(self, xy: WorldPoint, stopped_pose: Pose2D) -> Optional[Pose2D]:
-        """以触发停车的世界坐标为建墙参考点，取离它最近的原路径段方向作墙法向。"""
-        nearest_m = math.inf
-        wall_at = None
-        for start, end in zip(self.original_path, self.original_path[1:]):
-            dx, dy = end[0] - start[0], end[1] - start[1]
-            squared_length = dx * dx + dy * dy
-            if squared_length == 0.0:
-                continue
-            t = ((xy[0] - start[0]) * dx + (xy[1] - start[1]) * dy) / squared_length
-            t = min(1.0, max(0.0, t))
-            distance_m = math.dist(xy, (start[0] + t * dx, start[1] + t * dy))
-            if distance_m < nearest_m:
-                nearest_m = distance_m
-                # 车头可能已转向来路。法向取朝障碍的一侧，避免留净空时把墙推到车后。
-                if dx * (xy[0] - stopped_pose.x_m) + dy * (xy[1] - stopped_pose.y_m) < 0:
-                    dx, dy = -dx, -dy
-                wall_at = Pose2D(xy[0], xy[1], math.atan2(dy, dx))
-        return wall_at

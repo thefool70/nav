@@ -117,7 +117,8 @@ World history 的 V1 点沿拍摄方向前移 0.30 m，箭头起点才是拍摄�
 - **命令与实际路径**。橙色 `world/command` 表示导航指令，红色 `world/motion_plan/target`
   与紫色 `world/motion_plan/path` 是底盘目标和剩余路径。
   `platforms/hermes/motion_executor.py::_check_known_space_path` 在非空路径前附加当前机器人位置。
-  尚未发布路径时可以只显示目标，取消确认后清除路径。
+  尚未发布路径时可以只显示目标，取消确认后清除路径。紫线会随底盘改道更新。
+  回查新增障碍时，用同一 Action 执行中的首条有效路径核对日志的沿线距离与横向距离，详见[停车复核](hermes.md#新增障碍与停车复核)。
 - **面板更新节奏**。`navigation/live` 和 `navigation/motion` 看运动阶段与位姿，
   `navigation/status_text` 看完整决策与异常。`object_localization_started`、`object_localized`
   会即时更新定位状态，普通运动帧不重复写整份决策。
