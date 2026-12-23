@@ -126,7 +126,10 @@ cd /home/hri/data_publisher
 
 - `adapter.py::_dispatch_pose` 首次下发平移前读取最新激光图作为 `departure_map`，仅用于人工墙延伸。与选点时检查未知路径的 `known_space_map` 区分开，启动前移也有出发图，但没有选点图。
 - `motion_executor.py::move_to` 为每次下发创建独立的 `motion_blockage.py::TranslationMonitor`，记录位姿窗口和第一条有长度的路径。绕行不改写首条路径。
-- `_monitor_action` 对执行中的平移（`status=1`）用 REST 位姿和本机单调时间算滑窗首尾净平移，转角不计入，暂停清空窗口。默认满 3 s 且小于 0.25 m 时抛出 `_ActionStalledError`，直接取消，不先查激光。已进入到位保持时优先交接。
+- `_monitor_action` 对执行中的平移（`status=1`）用 REST 位姿和本机单调时间算滑窗首尾净平移。暂停清空窗口。默认满 3 s 且小于 0.25 m 时抛出 `_ActionStalledError`，直接取消，不先查激光。已进入到位保持时优先交接。
+- `TranslationMonitor.observe_initial_turn` 只在 MoveTo 创建后前 5 s、有路径、正在执行且尚无有效平移时生效。首个距当前位置至少 0.30 m 的路径点用于定向，短路径用末点，末点不足 0.05 m 时等待可用路径。锁定后不跟随重规划，独立于建墙的 `original_path`。
+- 起始角差 ≥ 45° 时，每比上次计入的误差再缩小 ≥ 5° 就清空窗口，从当前帧重新采样。角差 ≤ 15° 即退出。达到 `action_stall_translation_m`（默认 0.02 m）也会退出，暂停不重开 5 s 期限。无有效转向时照常计时，最后一次重计后仍需完整的 3 s 窗口。
+- 进度日志里的 `align_error` 是采样时的对准误差，`window` 是平移窗口时长。转向不更新 MoveTo 的 `last_motion_s`，因此 `still` 可能长于 `window`，也不会因为转向就允许到位交接。
 - `cancel_active_action` 等待原 ID 进入终态（`status=4`）。平移停滞还需 `_wait_for_stopped_pose` 确认相隔一次轮询的位移和转角均低于动作进展阈值（默认 0.2 s、0.02 m、1°）。等待受 `request_timeout_s` 限制。
 
 | 条件 | 取消与反馈 |

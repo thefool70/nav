@@ -30,6 +30,7 @@ from robot_nav.recording.timing import TimingSpans, measure_stage
 
 
 OBSTACLE_CONFIRMATION_S = 2.0
+INITIAL_TURN_LIMIT_S = 5.0
 # 默认每 0.5 秒更新一次。间隔过长时不能把等待时间算作障碍持续时间。
 MAX_CONFIRMATION_GAP_S = 1.0
 
@@ -283,7 +284,9 @@ class HermesMotionExecutor:
         self.check_stop_requested()
         now = time.monotonic()
         target_world_xy = move.target_world_xy if move is not None else None
-        measurement = self._check_known_space_path(action_id, move, pose) if move is not None else None
+        path, measurement = (), None
+        if move is not None:
+            path, measurement = self._check_known_space_path(action_id, move, pose)
         self.check_stop_requested()
         moved_m = math.hypot(
             pose.x_m - state.last_motion_pose.x_m,
@@ -301,12 +304,18 @@ class HermesMotionExecutor:
             state.last_motion_s = now
 
         self._check_stable_arrival(state, status, pose, now, target_world_xy, target_yaw)
-        # 先允许已到位的动作交接。仅 MoveTo 检查滑动窗口，摆头不算平移。
+        elapsed_s = now - state.started_s
         blockage_detail = ""
         if move is not None:
+            # MoveTo 的 last_motion_s 只由有效平移更新。转向进展不能触发到位交接。
+            before_translation = state.last_motion_s == state.started_s
+            if path and status == 1 and before_translation and elapsed_s < INITIAL_TURN_LIMIT_S:
+                error = move.observe_initial_turn(path, state.last_motion_pose.yaw_rad, pose.yaw_rad)
+                if error is not None:
+                    blockage_detail = f", align_error={math.degrees(error):.1f}°"
             window_s = self.config.blocked_pose_duration_s
             duration_s, displacement_m = move.displacement(pose, now, window_s, working=status == 1)
-            blockage_detail = f", window={duration_s:.2f}s, translation={displacement_m:.3f}m"
+            blockage_detail += f", window={duration_s:.2f}s, translation={displacement_m:.3f}m"
             if (state.arrival_since_s is None and duration_s >= window_s
                     and displacement_m < self.config.blocked_pose_radius_m):
                 raise _ActionStalledError(
@@ -321,7 +330,6 @@ class HermesMotionExecutor:
         if now - state.last_sample_s < self.config.action_progress_interval_s:
             return
 
-        elapsed_s = now - state.started_s
         stage_text = stage or "-"
         unknown_detail = (
             f", unknown_path={measurement.unknown_length_m:.3f}/{self.config.max_unknown_path_m:.3f} m"
@@ -416,15 +424,15 @@ class HermesMotionExecutor:
         action_id: int,
         move: TranslationMonitor,
         pose: Pose2D,
-    ) -> Optional[UnknownPathMeasurement]:
-        """每次轮询独立计算当前位置及剩余路径的未知长度，超过配置上限才取消。"""
+    ) -> Tuple[Tuple[WorldPoint, ...], Optional[UnknownPathMeasurement]]:
+        """检查并返回本次剩余路径。受约束移动还要计算路径中的未知长度。"""
         # 检查所需路径读取失败属于系统错误，不能降级为仅隐藏可视化。
         remaining_path = self._client.get_remaining_path()
         self.check_stop_requested()
         if not remaining_path:
             self._report_motion_plan(move.target_world_xy, ())
             # 规划尚未发布路径时继续等待，不能据此判定目标不可达。
-            return None
+            return (), None
         path_world_xy = ((pose.x_m, pose.y_m),) + remaining_path
         move.observe_path(path_world_xy)
         self._report_motion_plan(move.target_world_xy, path_world_xy)
@@ -436,7 +444,7 @@ class HermesMotionExecutor:
                 "取消本次移动"
             )
         if move.known_space_map is None:
-            return None
+            return path_world_xy, None
         measurement = measure_unknown_path_length(path_world_xy, move.known_space_map)
         limit_m = self.config.max_unknown_path_m
         # 只吸收纳米量级的浮点误差；恰好达到上限时仍允许继续。
@@ -453,7 +461,7 @@ class HermesMotionExecutor:
                 limit_m=limit_m,
                 total_path_length_m=measurement.total_length_m,
             )
-        return measurement
+        return path_world_xy, measurement
 
     def _commit_wall(self, move: TranslationMonitor) -> None:
         """确认终态后，超限路线直接封入口。停滞分支只为持续存在的障碍建墙。"""

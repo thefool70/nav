@@ -88,7 +88,7 @@ flowchart TD
 | 需要记住的事实 | 由谁维护 | 什么时候使用 |
 | --- | --- | --- |
 | 哪些格子自由、占用或未知 | 平台适配器维护地图，每帧提供只读的 `ObstacleMap` | 判断视线、选点、检查路径和可视化 |
-| 平移是否停滞、停稳后前方是否持续受阻 | Hermes [运动监控](../src/robot_nav/platforms/hermes/motion_blockage.py) 保存本次位姿窗口和首条有效路径，[运动执行器](../src/robot_nav/platforms/hermes/motion_executor.py) 在停车复核期间保留首帧候选位置 | 停滞即取消。确认持续受阻才建墙，否则由[适配器](../src/robot_nav/platforms/hermes/adapter.py) 最多重发一次原目标 |
+| 平移是否停滞、停稳后前方是否持续受阻 | Hermes [运动监控](../src/robot_nav/platforms/hermes/motion_blockage.py) 保存本次起步对准进度、位姿窗口和建墙用的首条路径。[运动执行器](../src/robot_nav/platforms/hermes/motion_executor.py) 在停车复核期间保留首帧候选位置 | 停滞即取消。确认持续受阻才建墙，否则由[适配器](../src/robot_nav/platforms/hermes/adapter.py) 最多重发一次原目标 |
 | 当前帧有哪些前沿和移动候选 | [前沿计算](../src/robot_nav/navigation/frontiers.py) 在完整边界上标出小片，同一帧和同一组排除点下复用结果 | [扫描](../src/robot_nav/navigation/scan.py) 限制小片带来的额外转角，[探索决策](../src/robot_nav/navigation/exploration.py) 根据历史选择前进或回退 |
 | 哪些方向检查过、哪些分支待回退、当前在处理哪条线索 | 搜索核心更新 `SearchState`，运行循环传给下一周期 | 选择下一步，避免重复探索，处理动作失败 |
 | 哪些帧支持当前结论、哪张图产生了线索 | [SemanticPerception](../src/robot_nav/perception/session.py) 管理视频窗口、首次场景命中和待领取的定位快照 | 通知执行器、登记扫描覆盖、用历史画面定位 |
