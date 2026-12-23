@@ -295,12 +295,12 @@ def _add_hermes_tuning(parser):
     parser.add_argument(
         "--blocked-pose-radius-m",
         type=_positive_float,
-        help="判断底盘未脱困的位置半径，当前默认 0.25 米",
+        help="平移停滞的净位移门槛，默认 0.25 米",
     )
     parser.add_argument(
         "--blocked-pose-duration-s",
         type=_positive_float,
-        help="平移停滞的净位移窗口，默认 3 秒。停滞即取消，停稳后另行复核前方障碍",
+        help="平移停滞的净位移窗口，默认 3 秒。新增障碍独立触发停车，不等待此窗口",
     )
     parser.add_argument("--position-tolerance-m", type=_positive_float)
     parser.add_argument("--yaw-tolerance-deg", type=_positive_float)

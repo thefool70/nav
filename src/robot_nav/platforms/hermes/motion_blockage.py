@@ -1,18 +1,23 @@
-"""单次 MoveTo 的净位移窗口、停车后车头前方的激光命中和建墙方向。"""
+"""MoveTo 前方新增障碍、固定位置复核、平移进度与建墙方向。"""
 
 from __future__ import annotations
 
 import math
 from collections import deque
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from typing import Optional, Tuple
 
-from robot_nav.interfaces.geometry import WorldPoint, world_point_to_robot, wrap_angle
+from robot_nav.interfaces.geometry import (
+    WorldPoint, robot_point_to_world, world_point_to_robot, world_to_nearest_grid_cell, wrap_angle,
+)
 from robot_nav.interfaces.types import ObstacleMap, Pose2D
-from robot_nav.platforms.hermes.laser_map import LaserSnapshot
+from robot_nav.platforms.hermes.rest_client import HermesLaserScan
 
 
 LOOKAHEAD_M = 0.5
+MIN_BEAMS = 3
+NEIGHBOR_M = 0.05
 OBSTACLE_RADIUS_M = 0.10
 ALIGN_START_RAD = math.radians(45.0)
 ALIGN_DONE_RAD = math.radians(15.0)
@@ -20,28 +25,79 @@ ALIGN_PROGRESS_RAD = math.radians(5.0)
 ANGLE_EPS_RAD = 1e-12
 
 
-def front_obstacle_cells(pose: Pose2D, laser: LaserSnapshot) -> set[WorldPoint]:
-    """按停稳位姿筛选本帧车头前方的命中，历史占用不能证明障碍仍在。"""
-    hits = set()
-    for xy in laser.hit_centers:
-        forward_m, left_m = world_point_to_robot(xy, pose)
-        if 0 < forward_m <= LOOKAHEAD_M and abs(left_m) <= laser.obstacle_map.clearance_m:
-            hits.add(xy)
-    return hits
+class ObstacleState(Enum):
+    PRESENT = auto()
+    CLEAR = auto()
+    UNKNOWN = auto()
 
 
-def persistent_obstacle_centers(centers: set[WorldPoint], hits: set[WorldPoint]) -> set[WorldPoint]:
-    """只保留本帧附近仍有命中的首帧格心。固定圆心，避免跟随移动物体累积时间。"""
-    # 允许分辨率从单精度转换带来的边界误差。
-    return {
-        center for center in centers
-        if any(math.dist(center, hit) <= OBSTACLE_RADIUS_M + 1e-8 for hit in hits)
-    }
+def new_front_obstacle(scan: HermesLaserScan, departure_map: ObstacleMap) -> Optional[WorldPoint]:
+    """只看车前通道内、出发时已知自由的原始测距。取有相邻波束支持的最近命中。"""
+    hits = {}
+    for distance, angle in scan.points:
+        forward, left = distance * math.cos(angle), distance * math.sin(angle)
+        if 0 < forward <= LOOKAHEAD_M and abs(left) <= departure_map.clearance_m:
+            xy = robot_point_to_world((forward, left), scan.pose)
+            if _was_free(departure_map, xy):
+                hits[wrap_angle(angle)] = xy
+    return _supported_hit(hits, (scan.pose.x_m, scan.pose.y_m))
+
+
+def obstacle_state(
+    scan: HermesLaserScan, center: WorldPoint, departure_map: ObstacleMap,
+) -> ObstacleState:
+    """从每次扫描的位姿看同一世界位置。缺测、被遮挡或只擦过边缘都不能证明通道已清空。"""
+    x, y = world_point_to_robot(center, scan.pose)
+    hits, through = {}, set()
+    occluded = False
+    for distance, angle in scan.points:
+        dx, dy = math.cos(angle), math.sin(angle)
+        along = x * dx + y * dy
+        across = x * dy - y * dx
+        if along <= 0 or abs(across) > OBSTACLE_RADIUS_M:
+            continue
+        # 射线穿过复核圆的半弦长。只有实际测距超过远端交点，才看到了圆后方。
+        half = math.sqrt(OBSTACLE_RADIUS_M ** 2 - across ** 2)
+        if abs(distance - along) <= half:
+            occluded = True
+            xy = robot_point_to_world((distance * dx, distance * dy), scan.pose)
+            if _was_free(departure_map, xy):
+                hits[wrap_angle(angle)] = xy
+        elif abs(across) <= OBSTACLE_RADIUS_M / 2:
+            if distance > along + half:
+                through.add(across)
+            else:
+                occluded = True
+
+    if _supported_hit(hits, center) is not None:
+        return ObstacleState.PRESENT
+    # 穿透的射线要覆盖圆心两侧，并且至少一束经过中央，单侧可见不足以判空。
+    if (
+        not occluded and len(through) >= MIN_BEAMS
+        and min(through) < 0 < max(through)
+        and min(map(abs, through)) <= OBSTACLE_RADIUS_M / 4
+    ):
+        return ObstacleState.CLEAR
+    return ObstacleState.UNKNOWN
+
+
+def _supported_hit(hits: dict[float, WorldPoint], origin: WorldPoint) -> Optional[WorldPoint]:
+    """每个测距角只算一次，邻域内包含命中点本身。"""
+    for point in sorted(hits.values(), key=lambda p: math.dist(p, origin)):
+        if sum(math.dist(other, point) <= NEIGHBOR_M for other in hits.values()) >= MIN_BEAMS:
+            return point
+    return None
+
+
+def _was_free(departure_map: ObstacleMap, xy: WorldPoint) -> bool:
+    row, col = world_to_nearest_grid_cell(xy, departure_map)
+    grid = departure_map.occupancy
+    return 0 <= row < len(grid) and 0 <= col < len(grid[row]) and grid[row][col] == 0.0
 
 
 @dataclass
 class TranslationMonitor:
-    """选点图约束未知路径，首次出发图决定墙的延伸范围。每次平移独立记录位姿和规划。"""
+    """选点图约束未知路径，首次出发图用于识别新障碍和延伸墙。每次平移独立记录位姿和规划。"""
 
     target_world_xy: WorldPoint
     known_space_map: Optional[ObstacleMap]
@@ -97,7 +153,7 @@ class TranslationMonitor:
         return now_s - start_s, math.dist(start_xy, xy)
 
     def wall_at_obstacle(self, xy: WorldPoint, stopped_pose: Pose2D) -> Optional[Pose2D]:
-        """以命中格心为建墙参考点，取离它最近的原路径段方向作墙法向。"""
+        """以触发停车的世界坐标为建墙参考点，取离它最近的原路径段方向作墙法向。"""
         nearest_m = math.inf
         wall_at = None
         for start, end in zip(self.original_path, self.original_path[1:]):

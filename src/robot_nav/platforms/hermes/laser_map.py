@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
-from robot_nav.interfaces.geometry import Cell, WorldPoint, robot_point_to_world
+from robot_nav.interfaces.geometry import Cell, robot_point_to_world
 from robot_nav.interfaces.types import CameraExtrinsics, ObstacleMap, Pose2D
 from robot_nav.platforms.hermes.rest_client import HermesExploreMap, HermesLaserScan
 
@@ -18,13 +18,10 @@ HERMES_CLEARANCE_M = 0.36
 
 @dataclass(frozen=True)
 class LaserSnapshot:
-    """累积占用图与本帧实际命中的世界格心。请求和接收时刻使用本机单调时钟。"""
+    """累积占用图与激光接收时刻（本机单调时间）。"""
 
     obstacle_map: ObstacleMap
-    requested_s: float
     received_s: float
-    hit_centers: Tuple[WorldPoint, ...]
-    sequence: int  # 本次建图的发布序号，供停车复核识别被新快照覆盖的中间帧。
 
 
 class HermesLaserMap:
@@ -35,14 +32,12 @@ class HermesLaserMap:
         self._anchor = None
         self._resolution = None
         self._occupancy: Dict[Cell, float] = {}
-        self._sequence = 0
 
     def update(
         self,
         geometry: HermesExploreMap,
         scan: HermesLaserScan,
         camera_slopes: Optional[Tuple[float, float]],
-        requested_s: float,
         received_s: float,
     ) -> LaserSnapshot:
         """以首格中心为固定锚点。无相机的底盘预检只返回格网尺寸，所有格保持未知。"""
@@ -52,13 +47,13 @@ class HermesLaserMap:
             self._anchor = center
             self._resolution = geometry.resolution_m
             self._occupancy.clear()
-        hits = self._integrate_scan(scan, camera_slopes) if camera_slopes is not None else ()
-        self._sequence += 1
-        return LaserSnapshot(self._snapshot(geometry, center), requested_s, received_s, hits, self._sequence)
+        if camera_slopes is not None:
+            self._integrate_scan(scan, camera_slopes)
+        return LaserSnapshot(self._snapshot(geometry, center), received_s)
 
     def _integrate_scan(
         self, scan: HermesLaserScan, camera_slopes: Tuple[float, float],
-    ) -> Tuple[WorldPoint, ...]:
+    ) -> None:
         """按扫描时刻的位姿投影格心。雷达与光心有偏移，不能只按激光角度筛整条射线。"""
         mount = self._camera_extrinsics
         camera_x, camera_y = robot_point_to_world((mount.forward_m, mount.left_m), scan.pose)
@@ -92,18 +87,12 @@ class HermesLaserMap:
                 occupied.add(cells[-1])
 
         # 每个格心只投影一次，同帧真实命中优先于其他射线的自由证据。
-        hits = []
         for row, col in free | occupied:
             x_m = self._anchor[0] + col * self._resolution
             y_m = self._anchor[1] + row * self._resolution
             if not in_view(x_m, y_m):
                 continue
-            if (row, col) in occupied:
-                self._occupancy[row, col] = 1.0
-                hits.append((x_m, y_m))
-            else:
-                self._occupancy[row, col] = 0.0
-        return tuple(hits)
+            self._occupancy[row, col] = 1.0 if (row, col) in occupied else 0.0
 
     def _snapshot(self, geometry: HermesExploreMap, center: Tuple[float, float]) -> ObstacleMap:
         """数组覆盖底盘格网，并随视场内的激光历史扩展。"""

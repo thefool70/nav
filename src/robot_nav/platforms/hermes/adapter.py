@@ -8,6 +8,7 @@ import time
 from dataclasses import replace
 from typing import Any, Callable, Mapping, Optional, Protocol, Tuple
 
+from robot_nav.interfaces.chassis import MotionStalledError
 from robot_nav.interfaces.geometry import (
     WorldPoint, horizontal_camera_slopes, robot_point_to_world, wrap_angle,
 )
@@ -21,9 +22,7 @@ from robot_nav.interfaces.types import (
 )
 from robot_nav.platforms.hermes.config import HermesConfig, is_finite_number, validate_hermes_config
 from robot_nav.platforms.hermes.laser_map import HermesLaserMap, LaserSnapshot
-from robot_nav.platforms.hermes.motion_executor import (
-    HermesMotionExecutor, MotionPlanCallback, UnconfirmedObstacleStall,
-)
+from robot_nav.platforms.hermes.motion_executor import HermesMotionExecutor, MotionPlanCallback, ObstacleCleared
 from robot_nav.platforms.hermes.remote.protocol import RgbdPoseCapture
 from robot_nav.platforms.hermes.rest_client import (
     HermesRestClient,
@@ -91,7 +90,6 @@ class HermesAdapter:
         self._motion = HermesMotionExecutor(
             config, self._client,
             check_frame_error=self._raise_continuous_frame_error,
-            read_laser=self._read_laser_snapshot,
             first_wall_crossing=self._first_wall_crossing,
             add_wall=self._add_wall,
             report_progress=self._report_action_progress,
@@ -269,23 +267,19 @@ class HermesAdapter:
             )
         return replace(frame, acquisition_timings=tuple(timings))
 
-    def _read_laser_snapshot(self, after_s: Optional[float] = None) -> LaserSnapshot:
-        """复核时只接受指定时刻之后发起的激光请求，排除停车前已在途的帧。"""
+    def _read_laser_snapshot(self) -> LaserSnapshot:
+        """取得最新的占用图。运动中的障碍检测独立读取原始激光。"""
         max_age_s = self.config.request_timeout_s + self.config.motion_frame_interval_s
         with self._map_condition:
-            ready = self._map_condition.wait_for(
-                lambda: (
-                    self._continuous_frame_error is not None or self._continuous_frame_stop.is_set()
-                    or (self._latest_laser is not None
-                        and (after_s is None or self._latest_laser.requested_s > after_s))
-                ),
-                timeout=max_age_s if after_s is not None else None,
-            )
+            self._map_condition.wait_for(lambda: (
+                self._continuous_frame_error is not None or self._continuous_frame_stop.is_set()
+                or self._latest_laser is not None
+            ))
             self._raise_continuous_frame_error()
             laser = self._latest_laser
             if self._continuous_frame_stop.is_set():
                 raise RuntimeError("Hermes 数据采集已关闭")
-            if not ready or laser is None or time.monotonic() - laser.received_s > max_age_s:
+            if laser is None or time.monotonic() - laser.received_s > max_age_s:
                 raise RuntimeError("Hermes 地图更新超时")
             return laser
 
@@ -303,9 +297,8 @@ class HermesAdapter:
                 slopes = self._camera_slopes
             try:
                 geometry = self._client.get_explore_map()
-                requested_s = time.monotonic()
                 scan = self._client.get_laser_scan()
-                laser = laser_map.update(geometry, scan, slopes, requested_s=requested_s, received_s=time.monotonic())
+                laser = laser_map.update(geometry, scan, slopes, received_s=time.monotonic())
                 with self._map_condition:
                     self._latest_laser = laser
                     self._map_condition.notify_all()
@@ -394,12 +387,12 @@ class HermesAdapter:
         sent_action = False
         self._motion.check_stop_requested()
         if translation > self.config.position_tolerance_m:
-            # 首次下发前固定建墙用的只读占用图。启动前移没有选点图，也要等到首张激光图。
+            # 首次下发前固定判定新增障碍和延伸人工墙的基准，重发时不更新。
             departure_map = self._read_laser_snapshot().obstacle_map
             try:
                 self._motion.move_to(target_xy, known_space_map, dispatch_timings, departure_map=departure_map)
-            except UnconfirmedObstacleStall:
-                # 上一 Action 已终止。只重发一次，重新检查采集状态，保留首次出发快照。
+            except (MotionStalledError, ObstacleCleared) as exc:
+                # 普通停滞和已确认消失的障碍共用一次重发机会。第二次失败直接交回上层。
                 retry_timings = []
                 stopped_pose = self._read_motion_start(retry_timings)
                 remaining_m = math.dist(target_xy, (stopped_pose.x_m, stopped_pose.y_m))
@@ -407,7 +400,7 @@ class HermesAdapter:
                     self._read_laser_snapshot()
                     self._motion.check_stop_requested()
                     self._report_action_progress(
-                        "平移停滞，原 Action 已终止，重发一次原目标 "
+                        f"{exc}，重发一次原目标 "
                         f"({target_xy[0]:.3f}, {target_xy[1]:.3f})，剩余 {remaining_m:.3f} m。"
                     )
                     self._motion.move_to(target_xy, known_space_map, retry_timings, departure_map=departure_map)
@@ -460,10 +453,12 @@ class HermesAdapter:
             return self._walls.first_artificial_wall_crossing(path_world_xy)
 
     def _add_wall(
-        self, wall_at: Pose2D, stopped_pose: Pose2D, laser_map: ObstacleMap, departure_map: ObstacleMap,
+        self, wall_at: Pose2D, stopped_pose: Pose2D, departure_map: ObstacleMap,
     ) -> Optional[int]:
         """在当前格网叠加已有墙，沿首次出发时的自由格延伸新墙。"""
         with self._frame_build_lock:
+            laser_map = self._read_laser_snapshot().obstacle_map
+            self._motion.check_stop_requested()
             return self._walls.add_permanent_wall(
                 self._walls.apply(laser_map), wall_at, stopped_pose, departure_map=departure_map,
             )
