@@ -323,6 +323,7 @@ class SearchState:
     scan_views: Tuple[ObservationView, ...] = ()
     scan_observation_points: Tuple[Tuple[float, float], ...] = ()
     scan_local_point_count: int = 0  # 扣除可复用覆盖之前的可见边界点数
+    scan_skipped_point_count: int = 0  # 本轮因额外转角过大而跳过的小前沿点数
 
     # 完成视频判定的扫描才登记覆盖。持续输入的视频本身不算待处理线索。
     observed_views: Tuple[ObservationView, ...] = ()

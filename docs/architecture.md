@@ -78,7 +78,7 @@ flowchart TD
 
 ## 跟着机器人找厨房
 
-1. **在岔口选路。** 机器人扫描左右两边，按前沿跨度和路径长度选路。若先走左边，就记下右边供回退时使用。
+1. **在岔口选路。** 机器人优先扫描左右两边的门口，零星前沿尽量顺路看。按前沿跨度和路径长度选路，若先走左边，就记下右边供回退时使用。
 2. **从走廊看到厨房。** 最近 5 帧中有 3 帧认出厨房，立即保留命中图、拍摄位置和相机朝向。执行器取消移动并确认停稳，任务完成。
 3. **如果只看到冰箱。** [厨房预设](../src/robot_nav/perception/models/targets.json)把冰箱列为线索。两帧确认同一台冰箱后，运行循环可在当前动作结束时接收线索，用[历史 RGB-D 定位](../src/robot_nav/perception/object_localizer.py)，在当前地图上选择接近点。
 4. **接近时继续看。** 一旦确认厨房就停车完成。到了冰箱旁仍未看到厨房，则从当前位置继续搜索。
@@ -89,7 +89,7 @@ flowchart TD
 | --- | --- | --- |
 | 哪些格子自由、占用或未知 | 平台适配器维护地图，每帧提供只读的 `ObstacleMap` | 判断视线、选点、检查路径和可视化 |
 | 平移是否停滞、停稳后前方是否持续受阻 | Hermes [运动监控](../src/robot_nav/platforms/hermes/motion_blockage.py) 保存本次位姿窗口和首条有效路径，[运动执行器](../src/robot_nav/platforms/hermes/motion_executor.py) 在停车复核期间保留首帧候选位置 | 停滞即取消。确认持续受阻才建墙，否则由[适配器](../src/robot_nav/platforms/hermes/adapter.py) 最多重发一次原目标 |
-| 当前帧有哪些前沿和移动候选 | [前沿计算](../src/robot_nav/navigation/frontiers.py) 在同一帧、同一组排除点下复用结果，换帧后失效 | 扫描看完整边界，[探索决策](../src/robot_nav/navigation/exploration.py) 根据历史选择前进或回退 |
+| 当前帧有哪些前沿和移动候选 | [前沿计算](../src/robot_nav/navigation/frontiers.py) 在完整边界上标出小片，同一帧和同一组排除点下复用结果 | [扫描](../src/robot_nav/navigation/scan.py) 限制小片带来的额外转角，[探索决策](../src/robot_nav/navigation/exploration.py) 根据历史选择前进或回退 |
 | 哪些方向检查过、哪些分支待回退、当前在处理哪条线索 | 搜索核心更新 `SearchState`，运行循环传给下一周期 | 选择下一步，避免重复探索，处理动作失败 |
 | 哪些帧支持当前结论、哪张图产生了线索 | [SemanticPerception](../src/robot_nav/perception/session.py) 管理视频窗口、首次场景命中和待领取的定位快照 | 通知执行器、登记扫描覆盖、用历史画面定位 |
 

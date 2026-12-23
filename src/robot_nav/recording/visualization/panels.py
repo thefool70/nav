@@ -259,7 +259,7 @@ def _scan_status_lines(result):
             f"local_frontier_points={details.get('local_observation_point_count', 0)}, "
             f"need_check={details.get('observation_point_count', 0)}, "
             f"reused={details.get('reused_observation_point_count', 0)}, "
-            f"scan_skipped={details.get('scan_skipped', False)}"
+            f"skipped_small={details.get('skipped_observation_point_count', 0)}"
         )
 
     return lines

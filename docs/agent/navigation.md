@@ -33,7 +33,7 @@
 | `_find_frontier_cells` | 可达格的八邻域内至少有一个图内未知格。地图外不产生前沿，但会计入路径未知长度 |
 | `_filter_frontier_holes` | 仅 `from_laser_scan=True` 时检查前沿邻接的未知区。按原始占用八连通，封闭且面积 ≤ 0.05 m² 才忽略，触图边或超面积则保留。只影响本次边界与未知侧朝向，不填地图 |
 | `_merge_frontier_fragments` | 先按八邻接成段，连续段不按长度拆开。断段沿四邻可达格距离在 `int(0.30 / resolution_m)` 步内且未知侧朝向夹角 ≤ 45° 才合并 |
-| `_build_frontier_candidates` | 合并后的包围框对角跨度至少 0.50 m。代表点沿 BFS 路径至少 0.35 m，离历史尝试点须大于 `max(0.40 m, 2 格)`。每片只选一个，先比较周围障碍净空，再看与合格点质心的距离、路径步数和行列号 |
+| `_classify_frontier_groups` | 合并后的包围框对角跨度不足 0.50 m 的片段只记入 `small_group_by_cell`，供扫描区分。其余组的代表点沿 BFS 路径至少 0.35 m，离历史尝试点须大于 `max(0.40 m, 2 格)`。每片只选一个，先比较周围障碍净空，再看与合格点质心的距离、路径步数和行列号 |
 | `match_frontier_regions` | 先排除被屏蔽边界，再关联本轮区域，由 `refresh_frontier_regions` 提交新状态。采图时的覆盖计算只使用完整边界 |
 
 - `state.frontier_hole_filter.applied=false` 表示未执行过滤，例如 Habitat 或本帧无可通行格。`ignored_hole_count` 数孔洞，`ignored_frontier_cell_count` 数被移除的边界格。
@@ -50,12 +50,13 @@
 2. `unobserved_observation_points` 扣除已登记的覆盖。`world_point_key` 将米坐标取六位小数以抵消扩图尾差，视角与距离按原坐标计算。
    - 两次光心相距 ≤ 0.10 m 可复用 `map_visible_world_xy`。跨位置看 `visible_world_xy`，还要求方位变化 ≤ 30°，旧距离 ≤ `max(1.5 × 当前距离, 当前距离 + 0.5 m)`。
    - `_depth_supports_point` 在光心高度和上下 0.25 m 投影，每处查中心和四邻像素。越界、缺测或点比实测深度远超过 0.10 m，均不能登记该点的跨位置覆盖。
-3. `build_unobserved_scan_headings` 按 2° 合并方位，优先少拍，再比较总转角。一个视场可能覆盖多个边界点。计划和观察点在本轮冻结，转角误差 ≤ 5° 才读取同向窗口。无待查点也按 `current_view` 检查。
+3. `_plan_frontier_scan` 按 2° 合并方位。先覆盖大组的待查点，优先少拍，再比较总转角。小组按离当前相机朝向的最小夹角依次加入，只为未被计划覆盖的点增加朝向。每次按就近转向排序，总转角最多比只看大组多 90°。没有大组时基准为 0°。比较的是计划转角，不含后续移动。
+   计划和入选点在本轮冻结，转角误差 ≤ 5° 才读取同向窗口。无入选点也按 `current_view` 检查。
 4. `prepare_scan_capture` 合并冻结点和当前边界。`_local_coverage_points` 的 0.25 m 采样网格和首层未知格只用于记录覆盖。
 5. `pipeline/navigation_loop.py::_observe_direction` 从视频窗口读取结果。目标命中或有引导线索时先处理目标，否则用满 5 帧的窗口末帧登记覆盖。`record_scanned_direction` 按采集时间去重，末个方向可以在同周期完成选点。
 
-对照 `details.local_observation_point_count`（复用前）、`observation_point_count`（待查）、
-`state.scan_views`（本轮）和 `last_checked_view`（最近已检查）。`motion.scan_recovered` 清空计划，保留已检查记录，按实际朝向重建。
+`details.local_observation_point_count` 等于 `reused_observation_point_count`（复用）、`observation_point_count`（入选）和 `skipped_observation_point_count`（额外转角超限）之和。Rerun 对应 `reused`、`need_check` 和 `skipped_small`。
+实际检查范围看 `state.scan_views`（本轮）和 `last_checked_view`（最近已检查）。`motion.scan_recovered` 清空计划，保留已检查记录，按实际朝向重建。
 
 ## 为什么没有选中这个方向
 
@@ -109,7 +110,7 @@
 ## 长时间等待或提前退出
 
 - `exploration.py::wait_for_semantics_or_finish` 在分支栈耗尽时检查 `pending_semantic_jobs`。有待处理工作则 `perception.wait`。
-  `scan.py::continue_scanning` 在等待中仍重查移动候选和未覆盖的局部边界。`object.wait_history` 则优先处理剩余历史。
+  `scan.py::continue_scanning` 在等待中重查移动候选和入选的待查点，跳过的小片不会单独唤醒扫描。`object.wait_history` 则优先处理剩余历史。
 - `_sync_perception_pause` 在处理目标、还有排队线索或已到终态时暂停接纳物体线索，视频仍更新。查 `clue_admission_paused` 和 `semantic_clues_waiting`。
   只有保底线索 `fallback_clue` 时不会维持暂停，恢复后也可接纳新的视频候选。
 - `pipeline/navigation_loop.py::run_navigation` 区分日志周期 `cycle` 与决策次数。`run_navigation_cycle` 返回的 `requested_scan` 为真时，立即进入等待也会占用一次额度。

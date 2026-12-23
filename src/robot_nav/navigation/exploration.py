@@ -37,7 +37,7 @@ from robot_nav.navigation.frontiers import (
     four_neighbors,
     frontier_rank_key,
 )
-from robot_nav.navigation.scan_state import reset_scan_after_move, scan_coverage_details
+from robot_nav.navigation.scan_state import reset_scan_after_move
 from robot_nav.recording.timing import measure_stage
 
 
@@ -106,7 +106,6 @@ def commit_frontier_move(
             node_id=node.node_id,
         ),
         {
-            **scan_coverage_details(state),
             **_frontier_details(candidates),
             "frontier_selection_source": "deferred" if resuming else "new",
             "candidate_id": selected.candidate_id,

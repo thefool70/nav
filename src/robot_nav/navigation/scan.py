@@ -42,12 +42,13 @@ from robot_nav.navigation.exploration import (
     tried_candidate_points,
     wait_for_semantics_or_finish,
 )
-from robot_nav.navigation.frontiers import DecisionContext
+from robot_nav.navigation.frontiers import DecisionContext, FrontierExtraction
 from robot_nav.navigation.scan_state import reset_scan_after_move, scan_coverage_details
 from robot_nav.recording.timing import measure_stage
 
 
 TURN_TOLERANCE_RAD = math.radians(5.0)
+SMALL_FRONTIER_EXTRA_TURN_RAD = math.radians(90.0)
 HEADING_BIN_RAD = math.radians(2.0)
 OBSERVATION_RANGE_M = 4.0
 OBSERVATION_SPACING_M = 0.25
@@ -72,19 +73,15 @@ def continue_scanning(
         try:
             state, frontiers = refresh_frontier_regions(cycle, state)
             local_points = frontier_observation_points(frame, frontiers.boundary_cells)
-            points = unobserved_observation_points(
+            pending = unobserved_observation_points(
                 local_points, frame, state.observed_views,
             )
-            # 等待期间只在有新方向或未覆盖边界时重启扫描，沿用这次计算的可见点。
+            points, headings = _plan_frontier_scan(frame, frontiers, pending)
+            # 本轮跳过的小前沿不能单独唤醒等待，否则会在原地反复检查正前方。
             if state.phase is SearchPhase.WAITING_FOR_SEMANTICS:
                 if not frontiers.candidates and not points:
                     return wait_for_semantics_or_finish(state)
                 state = reset_scan_after_move(state)
-            if points:
-                headings = build_unobserved_scan_headings(frame, points)
-            else:
-                # 覆盖可复用也保留当前画面的目标检查，不为此额外转向。
-                headings = (frame.pose.yaw_rad,)
         except ValueError as exc:
             return result(
                 NavigationStatus.MISSING_DATA, state, "scan.plan",
@@ -98,6 +95,7 @@ def continue_scanning(
             state, phase=SearchPhase.SCANNING,
             scan_headings_world_rad=headings, scan_views=(),
             scan_observation_points=points, scan_local_point_count=len(local_points),
+            scan_skipped_point_count=len(pending) - len(points),
         )
 
     # 本周期只请求转向或采集；采集完成后由 record_scanned_direction 推进扫描。
@@ -163,7 +161,10 @@ def record_scanned_direction(
     scanned_state = replace(state, scan_views=state.scan_views + (captured_view,), observed_views=history)
     if len(scanned_state.scan_views) < len(state.scan_headings_world_rad):
         return continue_scanning(cycle, scanned_state)
-    return select_exploration_target(cycle, scanned_state)
+    # 选点、回退或结束都会清空本轮计划，先把实际扫描统计交给日志。
+    decision = select_exploration_target(cycle, scanned_state)
+    details = {**decision.debug.details, **scan_coverage_details(scanned_state)}
+    return replace(decision, debug=replace(decision.debug, details=details))
 
 
 def recover_scan_turn(state: SearchState, reason: str) -> NavigationResult:
@@ -178,33 +179,64 @@ def recover_scan_turn(state: SearchState, reason: str) -> NavigationResult:
 # 观察朝向规划
 
 
-def build_unobserved_scan_headings(
-    frame: NavigationFrame, points_world_xy: Sequence[WorldPoint],
-) -> Tuple[float, ...]:
-    """按相机视场覆盖待查点：先合并 2° 方位桶，再选视角最少、转角较短的方案。"""
+def _plan_frontier_scan(
+    frame: NavigationFrame, frontiers: FrontierExtraction, pending: Tuple[WorldPoint, ...],
+) -> Tuple[Tuple[WorldPoint, ...], Tuple[float, ...]]:
+    """先覆盖大前沿，再按与当前视向的夹角从小到大尝试加入小片。"""
+    current_heading = frame.pose.yaw_rad
+    if not pending:
+        return (), (current_heading,)
     camera_offset, horizontal_fov = horizontal_camera_view(frame)
     origin = camera_world_position(frame)
-    current_heading = frame.pose.yaw_rad
     if not all(math.isfinite(value) for value in (*origin, current_heading)):
         raise ValueError("扫描需要有限的相机位置与底盘朝向")
-    point_headings = sorted({
-        round(wrap_angle(_bearing(origin, point)) / HEADING_BIN_RAD) * HEADING_BIN_RAD
-        for point in points_world_xy if math.dist(origin, point) > 1e-6
-    })
-    if not point_headings:
-        return ()
     effective_fov = max(
         horizontal_fov / 2.0,
         horizontal_fov - 2.0 * VIEW_EDGE_MARGIN_RAD - HEADING_BIN_RAD,
     )
     current_camera_heading = wrap_angle(current_heading + camera_offset)
-    if all(abs(wrap_angle(heading - current_camera_heading)) <= effective_fov / 2.0
-           for heading in point_headings):
-        return (wrap_angle(current_heading),)
-    return _fewest_covering_robot_headings(
-        sorted({heading % (2.0 * math.pi) for heading in point_headings}),
-        current_heading, camera_offset, effective_fov,
-    )
+    bearings = {
+        p: round(_bearing(origin, p) / HEADING_BIN_RAD) * HEADING_BIN_RAD for p in pending
+    }
+    required = []
+    small_groups = {}
+    for point in pending:
+        cell = world_to_nearest_grid_cell(point, frame.obstacle_map)
+        group_id = frontiers.small_group_by_cell.get(cell)
+        if group_id is None:
+            required.append(point)
+        else:
+            small_groups.setdefault(group_id, []).append(point)
+
+    def plan(points: Sequence[WorldPoint]) -> Tuple[float, ...]:
+        headings = {bearings[p] for p in points}
+        if all(abs(wrap_angle(h - current_camera_heading)) <= effective_fov / 2 for h in headings):
+            return (current_heading,)
+        return _fewest_covering_robot_headings(
+            sorted({h % (2 * math.pi) for h in headings}),
+            current_heading, camera_offset, effective_fov,
+        )
+
+    def turn_to_group(group: Sequence[WorldPoint]) -> float:
+        return min(abs(wrap_angle(bearings[p] - current_camera_heading)) for p in group)
+
+    headings = plan(required) if required else ()
+    selected = list(required)
+    # 额外转角按整轮累计。已经能看到的小片不改变计划，也不重新居中。
+    limit = _total_turn_distance(headings, current_heading) + SMALL_FRONTIER_EXTRA_TURN_RAD
+    for group in sorted(small_groups.values(), key=turn_to_group):
+        missing = [
+            p for p in group
+            if not any(abs(wrap_angle(bearings[p] - h - camera_offset)) <= effective_fov / 2
+                       for h in headings)
+        ]
+        trial = headings
+        if missing:
+            trial = _order_by_nearest_turn(headings + plan(missing), current_heading)
+        if _total_turn_distance(trial, current_heading) <= limit + 1e-12:
+            selected.extend(group)
+            headings = trial
+    return tuple(selected), headings or (current_heading,)
 
 
 # 局部可见性与覆盖复用

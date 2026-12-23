@@ -32,8 +32,9 @@ MIN_FRONTIER_GOAL_DISTANCE_M = 0.35
 class FrontierExtraction:
     """去除小孔洞后的完整边界、移动候选及过滤统计；不修改输入地图。"""
 
-    # 扫描使用移动筛选前的边界；距离、跨度和历史排除只影响 candidates。
+    # 小前沿也可顺路扫描。分组按完整边界确定，不受局部视野或移动候选筛选影响。
     boundary_cells: Tuple[Cell, ...] = ()
+    small_group_by_cell: Mapping[Cell, int] = field(default_factory=dict)
     candidates: Tuple[FrontierCandidate, ...] = ()
     hole_filter_applied: bool = False
     ignored_hole_count: int = 0
@@ -82,10 +83,13 @@ def extract_frontiers(
         )
 
     with measure_stage(timings, "frontier.representatives_and_rank"):
-        candidates = _build_frontier_candidates(frame, candidate_groups, reachable_distance, excluded_points)
+        candidates, small_groups = _classify_frontier_groups(
+            frame, candidate_groups, reachable_distance, excluded_points,
+        )
 
     return FrontierExtraction(
         boundary_cells=tuple(sorted(frontier_cells)),
+        small_group_by_cell=small_groups,
         candidates=candidates, hole_filter_applied=filter_applied,
         ignored_hole_count=len(hole_sizes),
         ignored_hole_area_m2=sum(hole_sizes) * resolution * resolution,
@@ -141,21 +145,23 @@ def _filter_frontier_holes(obstacle_map: ObstacleMap, frontier_cells: Set[Cell])
     return frontier_cells, ignored_unknown, hole_sizes, True
 
 
-def _build_frontier_candidates(
+def _classify_frontier_groups(
     frame: NavigationFrame,
     candidate_groups: Tuple[Set[Cell], ...],
     reachable_distance: Mapping[Cell, int],
     excluded_points: Tuple[WorldPoint, ...],
-) -> Tuple[FrontierCandidate, ...]:
-    """过滤太小的边界，按净空选代表点，再用跨度和路径距离评分。"""
+) -> Tuple[Tuple[FrontierCandidate, ...], Dict[Cell, int]]:
+    """标出仅供扫描的小前沿。其余边界按净空选代表点，再用跨度和路径距离评分。"""
     obstacle_map, pose = frame.obstacle_map, frame.pose
     resolution = obstacle_map.resolution_m
     clearance_search_steps = max(1, math.ceil(FRONTIER_CLEARANCE_SEARCH_M / resolution))
     excluded_radius = max(0.4, 2.0 * resolution)
     candidates = []
-    for cells in candidate_groups:
+    small_groups = {}
+    for group_id, cells in enumerate(candidate_groups):
         frontier_span = _frontier_span_m(cells, resolution)
         if frontier_span < MIN_FRONTIER_SPAN_M:
+            small_groups.update(dict.fromkeys(cells, group_id))
             continue
         eligible_cells = {
             cell for cell in cells
@@ -195,7 +201,7 @@ def _build_frontier_candidates(
             )
         )
 
-    return tuple(sorted(candidates, key=frontier_rank_key))
+    return tuple(sorted(candidates, key=frontier_rank_key)), small_groups
 
 
 def _small_unknown_holes(

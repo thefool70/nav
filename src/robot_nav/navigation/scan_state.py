@@ -15,6 +15,7 @@ def reset_scan_after_move(state: SearchState) -> SearchState:
         scan_views=(),
         scan_observation_points=(),
         scan_local_point_count=0,
+        scan_skipped_point_count=0,
         backtrack_node_id=None,
         active_target_clue=None,
     )
@@ -26,7 +27,8 @@ def scan_coverage_details(state: SearchState) -> Mapping[str, Any]:
         "local_observation_point_count": state.scan_local_point_count,
         "blocked_frontier_region_count": len(state.blocked_frontier_regions),
         "observation_point_count": len(state.scan_observation_points),
-        "reused_observation_point_count": max(
-            0, state.scan_local_point_count - len(state.scan_observation_points)
+        "skipped_observation_point_count": state.scan_skipped_point_count,
+        "reused_observation_point_count": (
+            state.scan_local_point_count - state.scan_skipped_point_count - len(state.scan_observation_points)
         ),
     }
