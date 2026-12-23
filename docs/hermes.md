@@ -143,7 +143,8 @@ data/models/hot62_r3_at200_scene14.pth
 ```
 
 权重放在其他位置时用 `--vision-model-dir` 指定权重所在目录。启动时校验两份权重的 SHA-256 并预热模型，失败会在创建设备前退出。
-`--object-device` 默认 `cuda`。物体检测门槛 `--detection-confidence` 默认 0.40，视频取最新帧，`--detection-frequency-hz` 默认上限 10 Hz。
+`--object-device` 默认 `cuda`。视频取最新帧，`--detection-frequency-hz` 默认上限 10 Hz。
+两种搜索模式都先按单帧分数筛选，再做多帧确认。物体用 `--detection-confidence`（默认 0.40），场景用 `--scene-confidence`（默认 0.60）。
 
 ### 相机安装外参
 

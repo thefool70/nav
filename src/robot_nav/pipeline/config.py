@@ -26,7 +26,7 @@ FIELDS = {
     ),
     "perception": (
         "object_class object_python object_device vision_model_dir "
-        "detection_frequency_hz object_timeout_s detection_confidence"
+        "detection_frequency_hz object_timeout_s detection_confidence scene_confidence"
     ),
     "logging": "no_rerun rerun_viewer rerun_save run_log",
 }

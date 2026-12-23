@@ -41,6 +41,7 @@ def main() -> int:
                         classes=tuple(request["classes"]),
                         device=request["device"],
                         confidence=request["confidence"],
+                        scene_confidence=request["scene_confidence"],
                         on_stage=progress,
                     )
                     progress("ready")

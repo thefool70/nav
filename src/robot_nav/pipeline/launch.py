@@ -119,7 +119,7 @@ def _build_perception(
     object_config = VisionConfig(
         python_executable=args.object_python, device=args.object_device, model_dir=args.vision_model_dir,
         timeout_s=args.object_timeout_s, frequency_hz=args.detection_frequency_hz,
-        confidence=args.detection_confidence,
+        confidence=args.detection_confidence, scene_confidence=args.scene_confidence,
     )
     if goal.search_mode is SearchMode.SCENE:
         on_event({"event": "scene_objects_selected", "scene": goal.target_text,

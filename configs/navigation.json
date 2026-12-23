@@ -21,7 +21,8 @@
       "vision_model_dir": "两种任务均从该目录加载 Hot62 R3 检测权重与配套场景头。",
       "detection_frequency_hz": "移动和扫描共用的视频检测频率上限（Hz），每次取最新帧。",
       "object_timeout_s": "一次视觉模型请求的超时时间（秒）。",
-      "detection_confidence": "两种搜索模式共用的单帧物体检测阈值，多帧确认前生效。"
+      "detection_confidence": "单帧物体框最低置信度，多帧确认前生效。",
+      "scene_confidence": "单帧场景最低置信度，低于此值按未知计入窗口。"
     },
     "object_class": null,
     "object_python": null,
@@ -29,7 +30,8 @@
     "vision_model_dir": "../data/models",
     "detection_frequency_hz": 10.0,
     "object_timeout_s": 120.0,
-    "detection_confidence": 0.40
+    "detection_confidence": 0.40,
+    "scene_confidence": 0.60
   },
   "logging": {
     "_comments": {

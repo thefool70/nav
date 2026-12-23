@@ -27,6 +27,7 @@ class VisionConfig:
     timeout_s: float
     frequency_hz: float
     confidence: float
+    scene_confidence: float
 
 
 class VisionClosed(RuntimeError):
@@ -46,6 +47,7 @@ class VisionProcess:
         self._model_params = {
             "classes": classes, "model_dir": str(config.model_dir.resolve()),
             "device": config.device, "confidence": config.confidence,
+            "scene_confidence": config.scene_confidence,
         }
         self._process = None
         self._requests = None

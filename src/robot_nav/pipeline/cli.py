@@ -178,6 +178,7 @@ def _add_navigation_arguments(
     parser.add_argument("--object-device", help="视觉模型推理设备，默认 cuda")
     parser.add_argument("--vision-model-dir", type=Path, help="Hot62 R3 检测权重和配套场景头所在目录")
     parser.add_argument("--detection-confidence", type=_probability, help="物体检测最低置信度，默认 0.40")
+    parser.add_argument("--scene-confidence", type=_probability, help="场景分类最低置信度，默认 0.60")
     parser.add_argument("--detection-frequency-hz", type=_positive_float,
                         help="移动和扫描共用的视频检测频率上限，默认 10 Hz，始终取最新帧")
     parser.add_argument(

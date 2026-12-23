@@ -20,7 +20,7 @@ JSONL 只保留结构化检测结果，原图、检测框和场景命中记录�
 - `vision/engine/deim/deim.py::DEIM.forward` 返回检测结果和当帧特征。场景头按顺序拼接归一化前的 CLS、主干后两层与编码器末层的空间均值，共 1056 维。每个视频帧只调用一次 `VisionProcess.infer`，扫描读取已有预测。
 - `perception/models/vision_process.py` 管理子进程和通信管道。子进程重设 `PYTHONPATH` 并移除 `LD_PRELOAD`、`LD_LIBRARY_PATH`、`PYTHONHOME`。卡住时查 `vision_worker.py` 每 20 s 写入的栈，`object_timeout_s` 默认 120 s，涵盖传图和推理。
 - `perception/models/vision/model.py` 对 RGB 拉伸到 640×640，每帧共享主干。类别下标 0–61 对应 H01–H62，定位用原图归一化 `xyxy` 框。查 `_target_boxes` 的同类 NMS（0.65）、H49/H50 与 H21/H35 定向 NMS（0.75）、任务类别和 `--detection-confidence`（默认 0.40）。非镜子物体框面积至少 95% 落在置信度 ≥ 0.75 的镜子框内时跳过。
-- `SceneHead` 用温度校准后的最高类别概率作为 `raw_scene_confidence`。视野不足、范围外或类别模糊都可能返回 U00，即使分数很高也按未知处理。
+- `SceneHead` 用温度校准后的最高类别概率作为 `raw_scene_confidence`。视野不足、范围外、类别模糊或最高分低于 `--scene-confidence`（默认 0.60）时，`raw_scene_label` 为 U00。该帧仍进入窗口，分数属于候选类别。调低门槛不会解除模型拒识。`vision_model_selected` 中 `confidence` 对应物体，`scene_confidence` 对应场景。
 
 ## 跨帧判断
 

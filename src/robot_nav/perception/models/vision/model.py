@@ -24,20 +24,23 @@ SIZE = 640
 
 
 class VisionModel:
-    def __init__(self, model_dir: Path, classes, device: str, confidence: float, on_stage):
+    def __init__(
+        self, model_dir: Path, classes, device: str, confidence: float, scene_confidence: float, on_stage,
+    ):
         self.device = torch.device(f"cuda:{device}" if device.isdigit() else device)
         self.classes = frozenset(classes)
         self.confidence = confidence
         on_stage("loading_detector")
         self.detector = _load_detector(model_dir).to(self.device)
         on_stage("loading_scene_head")
-        self.scene = SceneHead(_weights(model_dir, SCENE_HEAD)).to(self.device)
+        self.scene = SceneHead(_weights(model_dir, SCENE_HEAD), scene_confidence).to(self.device)
         # 在创建设备之前验证本次任务的所有推理路径。
         on_stage("warming_up")
         self.infer(Image.new("RGB", (SIZE, SIZE)))
         self.selection = {
             "model_dir": str(model_dir), "device": str(self.device), "classes": classes,
-            "confidence": confidence, "version": "Hot62 R3 at200 EMA 23",
+            "confidence": confidence, "scene_confidence": scene_confidence,
+            "version": "Hot62 R3 at200 EMA 23",
             "detector": DETECTOR[0], "scene_head": SCENE_HEAD[0],
         }
 
@@ -91,10 +94,11 @@ def _load_detector(folder: Path) -> DEIM:
 class SceneHead(nn.Module):
     """前 14 项为场景，末 3 项判断视野、适用范围和混合场景。"""
 
-    def __init__(self, checkpoint):
+    def __init__(self, checkpoint, min_confidence: float):
         super().__init__()
         if checkpoint["detector_sha256"] != DETECTOR[1]:
             raise ValueError("场景头与 R3 检测权重不匹配")
+        self.min_confidence = min_confidence
         self.calibration = checkpoint["calibration"]
         self.v = nn.Sequential(
             nn.LayerNorm(1056), nn.Linear(1056, 192), nn.GELU(), nn.LayerNorm(192), nn.Dropout(0.2),
@@ -109,14 +113,14 @@ class SceneHead(nn.Module):
         logits = self.out(self.v(torch.cat([cls.float(), *pooled], dim=1)))[0]
         if not torch.isfinite(logits).all():
             raise ValueError("R3 场景头输出非有限值")
-        # 阈值和温度来自同一份场景头权重。拒识统一返回 U00，不占用场景类别。
+        # 模型自身的拒识条件始终生效。任务阈值只会将更多低分帧标为未知。
         cal = self.calibration
         scores = (logits[:14] / cal["T"]).softmax(dim=0)
         view, scope, mixed = logits[14:].sigmoid().tolist()
         values, indices = scores.topk(2)
         best, second = values.tolist()
         ambiguous = (mixed >= cal["mixed"] or best < cal["top"]) and best - second < cal["margin"]
-        unknown = view < cal["view"] or scope < cal["scope"] or ambiguous
+        unknown = view < cal["view"] or scope < cal["scope"] or ambiguous or best < self.min_confidence
         label = "U00" if unknown else f"R{int(indices[0]) + 1:02d}"
         return {"label": label, "confidence": best}
 
