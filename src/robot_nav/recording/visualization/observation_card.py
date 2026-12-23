@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from robot_nav.recording.visualization.panels import BBOX_RGB, ascii_only
-from robot_nav.recording.visualization.perception_trace import detection_text, displayed_detection
+from robot_nav.recording.visualization.perception_trace import detection_text, scene_text
 
 
 def render_observation_card(node, color, font):
@@ -21,15 +21,16 @@ def render_observation_card(node, color, font):
     font = font or ImageFont.load_default()
     pad, width, line = 14, 376, 24
     rgb = Image.fromarray(node["thumbnail"])
-    card = Image.new("RGB", (width, 240 + line * 4 + pad * 2), (23, 27, 34))
+    card = Image.new("RGB", (width, 240 + line * 5 + pad * 2), (23, 27, 34))
     draw = ImageDraw.Draw(card)
     draw.rectangle((0, 0, card.width - 1, card.height - 1), outline=color, width=2)
-    title = f"J{node['job_id']}  /  {node['source']}  /  {node['state']}"
+    job = node["job"]
+    title = f"J{node['job_id']}  /  {node['source']} #{job['frame_count']}  /  {node['state']}"
     draw.text((pad, pad), title, font=font, fill=color)
     left, top = (width - rgb.width) // 2, pad + line + (240 - rgb.height) // 2
     card.paste(rgb, (left, top))
-    detection = displayed_detection(node["job"])
-    if detection and detection["found"]:
+    detection = job["detection"]
+    if detection["found"]:
         x1, y1, x2, y2 = detection["bbox_norm"]
         draw.rectangle(
             (left + x1 * (rgb.width - 1), top + y1 * (rgb.height - 1),
@@ -38,7 +39,8 @@ def render_observation_card(node, color, font):
         )
     pose = node["pose"]
     details = [
-        f"Hot62 R3  {detection_text(node['job'])}",
+        f"Hot62 R3  {detection_text(job)}",
+        f"Scene  {job['scene_label'] if fallback_font else scene_text(job)}",
         f"({pose['x_m']:.2f}, {pose['y_m']:.2f}) m  /  {math.degrees(node['heading']):.0f} deg",
         f"Navigation  {node['navigation']}",
     ]

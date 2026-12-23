@@ -78,7 +78,7 @@ cd /home/hri/data_publisher
 
 发布器每次启动在 `/home/hri/data_publisher/logs/rgbd-publisher-*.jsonl` 写诊断。按事件时间看 `stage`、累计值和 `interval_counts`。
 同一份日志中 `captured` 和 `published` 是发布器计数。导航端对照 `vision_frame` 的 `received`、`replaced` 和 `frame_count` 区分收到、被覆盖、实际推理的视频帧。
-`HermesAdapter.read_camera_burst` 分流的 5 帧不会再进视频计数。整组等待上限为相机等待时长加 `request_timeout_s`，远程默认 3 + 5 秒，USB 默认 2 + 5 秒。断流或后台故障仍会提前中止。
+移动和扫描共用 `HermesAdapter._observe_camera_capture`。等待窗口时 `advance_video` 只检查后台采集错误，方向超时与断流排查见[感知排错](perception.md)。
 
 | 症状 | 检查字段与入口 |
 | --- | --- |
@@ -96,7 +96,7 @@ cd /home/hri/data_publisher
 - `remote/protocol.py::decode_capture` 要求 `rgbd_pose` v2。四段依次为主题、msgpack、RGB8、小端 uint16 深度。接收线程精确匹配主题，默认 `rgbd.pose`。整包上限 32 MiB，元数据上限 64 KiB。
 - `pose_valid` 与 `sync.valid` 必须都为真。`depth_aligned_to=color`、`depth_frame=color_optical` 且深度与 RGB 同尺寸。使用 `color_intr` 投影，深度乘 `depth_scale_m` 转米。
 - `T_map_base` 提取 x、y、yaw 作为该帧位姿。`timestamp_ns` 转 Unix 秒。发布器 `frame_id` 是帧号，地图坐标系为 `slamtec_map`。USB 直连另读 REST 位姿，不采用远程插值链路。
-- `remote/camera_client.py` 的接收线程只保留最新完整包。`RCVHWM` 启用逐包回调时为 32，其他情况为 1。`camera_timeout_s` 默认 3 秒，覆盖首次等待、动作后等新包和断流。`after_s` 用本机单调接收时刻筛选，不能证明曝光发生在动作结束后。不要把跨机 Unix 时钟与本机单调时间相减。
+- `remote/camera_client.py` 的接收线程只保留最新完整包。重复或倒序时间戳不刷新活性，持续无新采集时刻会报错。`RCVHWM` 启用逐包回调时为 32，其他情况为 1。`camera_timeout_s` 默认 3 秒，覆盖首次等待、动作后等新包和断流。`after_s` 用本机单调接收时刻筛选，不能证明曝光发生在动作结束后。不要把跨机 Unix 时钟与本机单调时间相减。
 - `deployment/hermes/fetch_camera_extrinsics.py` 才使用 `T_map_camera`，要求 `T_map_camera_frame=color_optical`，用完整矩阵求 `inverse(T_map_base) @ T_map_camera`。脚本读合并后的端点和主题，把六项外参写到公共配置同目录的 `hermes.local.json`。自定义目录用相同的 `--config`。运行中不会重新计算安装外参。
 - `platforms/setup.py::_hermes_extrinsics_from_args` 中六项为 `camera_{forward,left,height}_m` 和 `camera_{yaw,pitch_down,roll}_deg`。合并后六项齐全就跳过标定文件。远程缺项报错。USB 缺项才读存在的 `camera_calibration`，显式非空字段覆盖文件值。若无文件且只给高度，未提供的分量取零，不能据此认定已完成标定。
 
@@ -116,14 +116,15 @@ cd /home/hri/data_publisher
 
 ### 世界目标偏移或路径被拒绝
 
-- `pipeline/navigation_loop.py::_send` 按 `ActionConstraint.REQUIRE_KNOWN_PATH` 传递决策地图和 `reference_pose=frame.pose`。`HermesAdapter._send_relative_pose` 用参考位姿还原世界目标与 yaw，最新位姿用于判断剩余位移。对照 `cycle_decision.result.command.target_world_xy`、`hermes_action.message` 中的 `target` 和 `final_pose`。启动前移、扫描转向走普通接口。
+- 目标命中时检查 `stop_requested`。正常轮询可被唤醒，`HermesStopRequested` 退出整条运动命令，`adapter.py::_send_relative_pose` 调用 `stop()`。终态等待和 `_wait_for_stopped_pose` 必须完成，失败向上传播。不要把指令终态当成已确认停稳。
+- `pipeline/navigation_loop.py::_send` 按 `ActionConstraint.REQUIRE_KNOWN_PATH` 传递决策地图和 `reference_pose=frame.pose`。`HermesAdapter._dispatch_pose` 用参考位姿还原世界目标与 yaw，最新位姿用于判断剩余位移。对照 `cycle_decision.result.command.target_world_xy`、`hermes_action.message` 中的 `target` 和 `final_pose`。启动前移、扫描转向走普通接口。
 - `motion_executor.py::_monitor_action` 在非终态轮询中先查采集错误，再读取位姿。平移时依次检查剩余路径、稳定到位和停滞。进度输出节流不影响检查。空路径仍检查到位和停滞，单次空路径不触发重发。读取异常走取消流程。路径在 Action 创建后才可用，取消前可能已经移动。
 - `_check_known_space_path` 将当前位置接在底盘返回路径前，先查人工墙净空，再对受约束动作调用 `interfaces/geometry.py::measure_unknown_path_length`。只按选点快照，`None` 和地图外都算未知。每次轮询重新累加所有未知段，超过 `max_unknown_path_m + 1e-9` 才拒绝，默认上限 1.5 m。
 - `grid_intervals` 按格边交点切分路径。沿边时任一侧未知就计一次，仅触格角无长度。忽略不超过 1e-10 格的浮点伪区间，避免误选首个未知入口。墙穿越检查用同一切分规则和初始格网索引，包含负行列号。路径碰到已有墙时取消并报告 `MotionBlockedError`，不新增墙。
 
 ## 人工墙的状态与日志
 
-- `adapter.py::_send_relative_pose` 首次下发平移前读取最新激光图作为 `departure_map`，仅用于人工墙延伸。与选点时检查未知路径的 `known_space_map` 区分开，启动前移也有出发图，但没有选点图。
+- `adapter.py::_dispatch_pose` 首次下发平移前读取最新激光图作为 `departure_map`，仅用于人工墙延伸。与选点时检查未知路径的 `known_space_map` 区分开，启动前移也有出发图，但没有选点图。
 - `motion_executor.py::move_to` 为每次下发创建独立的 `motion_blockage.py::TranslationMonitor`，记录位姿窗口和第一条有长度的路径。绕行不改写首条路径。
 - `_monitor_action` 对执行中的平移（`status=1`）用 REST 位姿和本机单调时间算滑窗首尾净平移，转角不计入，暂停清空窗口。默认满 3 s 且小于 0.25 m 时抛出 `_ActionStalledError`，直接取消，不先查激光。已进入到位保持时优先交接。
 - `cancel_active_action` 等待原 ID 进入终态（`status=4`）。平移停滞还需 `_wait_for_stopped_pose` 确认相隔一次轮询的位移和转角均低于动作进展阈值（默认 0.2 s、0.02 m、1°）。等待受 `request_timeout_s` 限制。
@@ -135,7 +136,7 @@ cd /home/hri/data_publisher
 | 未知路径超限 | 直接取消，确认终态后按超限规划的 `first_unknown_entry` 建墙，保留 `MotionPathUnknownError` |
 | 取消、终态确认、停稳确认或采集失败 | 中止运行，不写墙、不重发 |
 
-`adapter.py::_send_relative_pose` 仅在第一次 `move_to` 捕获 `UnconfirmedObstacleStall`。重查健康、定位和当前位姿，已在 `position_tolerance_m` 内就跳过平移，仍复核最终朝向。重发前检查激光时效，保留原世界目标、选点图和首次出发图，重建位移窗口和首条规划路径。按同一周期的 `hermes_action.message` 对照 `window`、`translation`、`已取消并确认终态`、`停车复核`、`重发一次原目标` 和两个 Action ID。
+`adapter.py::_dispatch_pose` 仅在第一次 `move_to` 捕获 `UnconfirmedObstacleStall`。重查健康、定位和当前位姿，已在 `position_tolerance_m` 内就跳过平移，仍复核最终朝向。重发前检查激光时效，保留原世界目标、选点图和首次出发图，重建位移窗口和首条规划路径。按同一周期的 `hermes_action.message` 对照 `window`、`translation`、`已取消并确认终态`、`停车复核`、`重发一次原目标` 和两个 Action ID。
 
 `motion_executor.py::_confirm_obstacle` 只处理平移停滞。未知路径超限和已有人工墙拦截不进入此流程。
 

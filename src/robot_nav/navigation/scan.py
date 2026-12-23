@@ -1,7 +1,7 @@
 """扫描：规划观察朝向、推进转向与采集请求，计算并复用视觉覆盖。
 
 从 continue_scanning 规划方向，prepare_scan_capture 计算本帧覆盖。
-运行层取帧并提交感知队列后，record_scanned_direction 推进扫描。"""
+运行层取得该方向视频结果后，record_scanned_direction 登记覆盖并推进扫描。"""
 
 from __future__ import annotations
 
@@ -72,9 +72,8 @@ def continue_scanning(
         try:
             state, frontiers = refresh_frontier_regions(cycle, state)
             local_points = frontier_observation_points(frame, frontiers.boundary_cells)
-            # 待分析视角也暂时避免重复采集；只有分析成功才会登记为已检查覆盖。
             points = unobserved_observation_points(
-                local_points, frame, state.observed_views + state.pending_observation_views,
+                local_points, frame, state.observed_views,
             )
             # 等待期间只在有新方向或未覆盖边界时重启扫描，沿用这次计算的可见点。
             if state.phase is SearchPhase.WAITING_FOR_SEMANTICS:
@@ -129,7 +128,7 @@ def continue_scanning(
         )
     return result(
         NavigationStatus.NEEDS_SCAN_CAPTURE, state, "scan.capture",
-        "扫描方向已对齐，等待固定画面采集。",
+        "扫描方向已对齐，等待当前视角的视频结果。",
         details=details,
     )
 
@@ -157,11 +156,13 @@ def record_scanned_direction(
     state: SearchState,
     captured_view: ObservationView,
 ) -> NavigationResult:
-    """登记实际提交的覆盖，直接用采集数推进扫描；这里不重复采样或判断目标。"""
-    scanned_state = replace(state, scan_views=state.scan_views + (captured_view,))
+    """只登记已完成推理的实际视角。重复读取同一帧不增加覆盖历史。"""
+    history = state.observed_views
+    if not history or captured_view.timestamp_s != history[-1].timestamp_s:
+        history = history + (captured_view,)
+    scanned_state = replace(state, scan_views=state.scan_views + (captured_view,), observed_views=history)
     if len(scanned_state.scan_views) < len(state.scan_headings_world_rad):
         return continue_scanning(cycle, scanned_state)
-    # 末组扫描提交后直接按地图选点，检测结果由运行层在后续周期接收。
     return select_exploration_target(cycle, scanned_state)
 
 
@@ -169,7 +170,7 @@ def recover_scan_turn(state: SearchState, reason: str) -> NavigationResult:
     """转向已停止后按下一帧真实朝向重建剩余观察，不假装该方向已检查。"""
     return result(
         NavigationStatus.OK, reset_scan_after_move(state), "motion.scan_recovered",
-        "扫描转向未完成，按实际朝向和已有观察记录重新规划剩余视角。",
+        "本方向未完成观察，按实际朝向和已有观察记录重新规划。",
         details={"reason": str(reason)},
     )
 
@@ -257,7 +258,7 @@ def capture_observation_view(
     *,
     observation_points: Sequence[WorldPoint],
 ) -> ObservationView:
-    """冻结当前图像的覆盖，扫描图完成检测后才登记为已检查。"""
+    """用视频推理帧的位姿、内外参和深度计算实际可见范围。"""
     camera_center_offset_rad, horizontal_fov_rad = horizontal_camera_view(frame)
     origin = camera_world_position(frame)
     heading = frame.pose.yaw_rad + camera_center_offset_rad

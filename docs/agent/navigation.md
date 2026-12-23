@@ -18,7 +18,7 @@
 
 - 以下 `details` 和 `state` 在决策事件中均位于 `result` 下。枚举值写为小写。`stage` 仅供诊断，恢复由动作目的和 `ActionOutcome` 分派。
 - `run_navigation_cycle` 在记录最终决策前就可能完成采图或定位，因此中间的 `NEEDS_*` 请求不一定落盘。
-  环视在同一 `cycle` 内额外记录多次 `scene.turn`，每次转向各有一条 `cycle_decision`。
+  命中触发停车时，同一周期可以有动作前的决策和停稳后的目标处理记录。以 `cycle_result` 为准。
 - 后台 `semantic_queue` 事件按 `details.job_id` 对照 `semantic_received_jobs`，不能仅按写入先后判断哪次决策已收到结果。详见 [感知排错](perception.md)。
 
 ## 看得到边界，为什么没有移动候选
@@ -47,18 +47,15 @@
 
 1. `frontier_observation_points` 从全部边界格心取距光心 **大于 0.10 m、至多 4 m** 的点。
    `_has_map_line_of_sight` 用原始 `occupancy` 查遮挡，途中只穿已知自由格，对角跨格检查两侧。Hermes 写图的 5 m 限制和扫描的 4 m 限制分别生效，见 [真机排错](hermes.md)。
-2. `unobserved_observation_points` 同时扣除已检查和待处理覆盖。`world_point_key` 将米坐标取六位小数以抵消扩图尾差，视角与距离按原坐标计算。
+2. `unobserved_observation_points` 扣除已登记的覆盖。`world_point_key` 将米坐标取六位小数以抵消扩图尾差，视角与距离按原坐标计算。
    - 两次光心相距 ≤ 0.10 m 可复用 `map_visible_world_xy`。跨位置看 `visible_world_xy`，还要求方位变化 ≤ 30°，旧距离 ≤ `max(1.5 × 当前距离, 当前距离 + 0.5 m)`。
    - `_depth_supports_point` 在光心高度和上下 0.25 m 投影，每处查中心和四邻像素。越界、缺测或点比实测深度远超过 0.10 m，均不能登记该点的跨位置覆盖。
-3. `build_unobserved_scan_headings` 按 2° 合并方位，优先少拍，再比较总转角。一个视场可能覆盖多个边界点。计划和观察点在本轮冻结，转角误差 ≤ 5° 才申请采图。无待查点也会按 `current_view` 连拍一组。
+3. `build_unobserved_scan_headings` 按 2° 合并方位，优先少拍，再比较总转角。一个视场可能覆盖多个边界点。计划和观察点在本轮冻结，转角误差 ≤ 5° 才读取同向窗口。无待查点也按 `current_view` 检查。
 4. `prepare_scan_capture` 合并冻结点和当前边界。`_local_coverage_points` 的 0.25 m 采样网格和首层未知格只用于记录覆盖。
-   `submit_scan` 接纳后 `record_scanned_direction` 才推进。末组可在同周期选点并清空本轮计划，`state.scan_captured_count=0` 不能单独证明没拍图。
-5. `perception/session.py::begin_cycle` 接收同一地图系内 Hot62 R3 已完成检测的扫描视角，`navigator.py::receive_perception` 按拍摄时间去重。
-   扫描图没有检出目标也算已检查。视频帧可产生线索，但不登记扫描覆盖。
+5. `pipeline/navigation_loop.py::_observe_direction` 从视频窗口读取结果。目标命中或有引导线索时先处理目标，否则用满 5 帧的窗口末帧登记覆盖。`record_scanned_direction` 按采集时间去重，末个方向可以在同周期完成选点。
 
 对照 `details.local_observation_point_count`（复用前）、`observation_point_count`（待查）、
-`state.scan_views`（本轮采集）、`pending_observation_view_count`（待分析）和 `last_checked_view`（最近已检查）。
-`motion.scan_recovered` 清空本轮计划，保留已检查和待处理记录，下帧按真实朝向重建。
+`state.scan_views`（本轮）和 `last_checked_view`（最近已检查）。`motion.scan_recovered` 清空计划，保留已检查记录，按实际朝向重建。
 
 ## 为什么没有选中这个方向
 
@@ -66,7 +63,7 @@
   在 `details.frontier_candidates` 中核对 `score = frontier_span_m − 0.05 × path_distance_m`。高分优先，同分先比较路径短者，再比较区域 ID。
 - `deferred` 表示回退或恢复暂存方向。即使当前几何分更高，也要等回到对应父节点才能恢复。
   `details` 中的新旧候选数是选择前的快照，`state.deferred_frontiers` 是提交后的暂存顺序。
-- 单帧阈值和多帧判断决定是否产生线索，不参与前沿排序。扫描最后一组图提交后即可选点，后到的线索等当前动作结束再处理。
+- 单帧阈值和多帧判断决定是否产生线索，不参与前沿排序。所有方向登记覆盖后才选点。只有场景任务的引导物体等当前动作结束再处理。
 
 ## 返回顺序异常，或失败后又走向同一片区域
 
@@ -97,26 +94,25 @@
 
 ## 看见了目标却未完成
 
-`navigator.py::navigate` 优先调用 `target_search.py::continue_target_search`。后台结果等当前动作结束后由 `_prepare_state` 接收，新线索不替换正在处理的线索。
+`navigator.py::navigate` 优先处理已领取线索。`target_detected` 唤醒执行器，停车确认后才交接。场景任务中的关联物体不触发中断。
 
 - **没有接近命令。** 在 `semantic_queue` 中找 `queue_event=object_localized`，用 `details.job_id` 找到原图任务，用 `details.clue_id` 对照 `object.approach` 的 `clue_id` 或 `object.clue_failed` 的 `failed_clue_id`。
   定位使用历史图像和拍摄位姿，配当前地图。坐标系改变时直接放弃线索，可能没有定位事件。
   缺深度时 `bbox_obstacle` 是沿框中心找到的首个占用格假设，可能命中人工墙。框内深度定位、分类与检测失败见 [感知排错](perception.md)。
 - **停靠只转向或不断换点。** `plan_object_standoff` 可复用距目标 0.60–0.90 m 的当前可达位置，否则搜 0.60–2.00 m 圆环，优先靠近机器人一侧的 0.75 m 理想点。
   `standoff_unreachable_cells` 包含净空不足或不连通的自由格。`recover_object_motion` 保留 `tried_positions`，清空 `destination`，下一帧排除距已尝试点不足 0.20 m 的位置。每条线索最多三次，候选耗尽可提前放弃。
-- **线索用完后返回拍摄点。** `discard_object_clue` 保留本批 `fallback_clue` 和 `history_localized`。`continue_object_history` 在还有待处理任务时先进入 `object.wait_history`。
+- **物体任务线索用完后返回拍摄点。** `discard_object_clue` 保留本批 `fallback_clue` 和 `history_localized`。`continue_object_history` 在还有待处理任务时先进入 `object.wait_history`。
   有过成功定位则 `object.history_finished` 恢复探索。全批都未定位才尝试返回首条拍摄位姿。`_return_to_capture` 到点容差为 0.25 m，朝向容差为 5°，最多补转两次。保底结束或可恢复失败均为 `stopped`。
-- **停靠成功后还在旋转。** 物体搜索下一周期直接 `object.complete`，无需重新识别。场景搜索由 `pipeline/navigation_loop.py::_confirm_scene_at_target` 先拍后转，转回初始朝向不重拍。每次转后检查地图系和 5° 容差，异常偏差放弃本条线索。
-  仅 `scene_vote` 的 `confirmed=true` 才进入 `scene.complete`。核对各方向 `scene_view` 和 [投票规则](perception.md#场景确认)。本轮未确认时仍走 `object.clue_failed`。
-- **环视否决后仍接近同类物体。** 仅 `scene_vote` 的 `rejected=true` 调用 `reject_scene_objects`。用 `scene_objects_rejected` 的 `objects`、`unlocalized_objects` 和 `clue_ids` 区分已排除实例、未定位检测和被移除的排队线索。关联要求同地图、同类且位置相距 ≤ 0.50 m。
+- **物体任务。** 探索和回退中确认目标触发停车，`object.detected` 表示进入交接。先用命中帧定位，再用当前地图接近，停靠命令完成后才到 `object.complete`。接近期间暂停接纳物体线索。
+- **场景任务。** 接近关联物体仅得到 `scene.guided`。在任一阶段确认目标场景都立即请求停止，查 `scene_found` 与 `scene.found`，详见[场景确认](perception.md#场景确认)。关联物体无法定位时继续搜索。
 
 ## 长时间等待或提前退出
 
 - `exploration.py::wait_for_semantics_or_finish` 在分支栈耗尽时检查 `pending_semantic_jobs`。有待处理工作则 `perception.wait`。
   `scan.py::continue_scanning` 在等待中仍重查移动候选和未覆盖的局部边界。`object.wait_history` 则优先处理剩余历史。
-- `_sync_perception_pause` 在处理目标、还有排队线索或已到终态时暂停普通分析。查 `semantic_background_paused` 和 `semantic_clues_waiting`。
+- `_sync_perception_pause` 在处理目标、还有排队线索或已到终态时暂停接纳物体线索，视频仍更新。查 `clue_admission_paused` 和 `semantic_clues_waiting`。
   只有保底线索 `fallback_clue` 时不会维持暂停，恢复后也可接纳新的视频候选。
-- `pipeline/navigation_loop.py::run_navigation` 区分日志周期 `cycle` 与决策次数。`run_navigation_cycle` 返回的 `submitted_scan` 为真时，立即进入等待也会占用一次额度。
-  `ok + waiting_for_semantics` 的纯等待不计数，每次 `wait_for_result` 最多等 1 秒。`pending_counts` 包含在途、待接收结果和排队线索，不能只看 `semantic_queued`。
+- `pipeline/navigation_loop.py::run_navigation` 区分日志周期 `cycle` 与决策次数。`run_navigation_cycle` 返回的 `requested_scan` 为真时，立即进入等待也会占用一次额度。
+  `ok + waiting_for_semantics` 的纯等待不计数，每次 `wait_for_result` 最多等 1 秒。`pending_count` 计入所有仍持有定位快照的线索。
 - `run_end.return_code` 为 0 表示搜索完成，3 表示保底停止，1 需区分 `explore.exhausted`、输入错误、`missing_data`、周期上限或 `run_error`。
-  扫描和视频的 Hot62 R3 推理异常由后台传回主循环，环视异常由当前线程抛出，都会中止运行。
+  Hot62 R3 的推理故障由检测线程传给运行循环，中止导航。

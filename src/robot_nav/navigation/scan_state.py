@@ -24,7 +24,6 @@ def scan_coverage_details(state: SearchState) -> Mapping[str, Any]:
     """保留本轮规划时的覆盖数量，首次图像同周期完成时也可在日志中查看。"""
     return {
         "local_observation_point_count": state.scan_local_point_count,
-        "pending_observation_view_count": len(state.pending_observation_views),
         "blocked_frontier_region_count": len(state.blocked_frontier_regions),
         "observation_point_count": len(state.scan_observation_points),
         "reused_observation_point_count": max(

@@ -1,4 +1,4 @@
-"""目标处理：共用物体接近与失败恢复，场景只增加停靠后的确认出口。
+"""目标处理：场景看见即完成，物体需要定位和停靠。
 
 continue_target_search 是入口；定位由运行层提供，停靠选点在本文件末尾。"""
 
@@ -11,7 +11,6 @@ from typing import Optional
 from robot_nav.navigation.frontiers import reachable_free_distances
 from robot_nav.navigation.scan_state import reset_scan_after_move
 from robot_nav.interfaces.geometry import (
-    horizontal_camera_view,
     shortest_turn_to_heading,
     grid_cell_center_to_world,
     world_to_nearest_grid_cell,
@@ -57,13 +56,10 @@ def continue_target_search(
     clue = state.active_target_clue
     if clue is None:
         return continue_object_history(frame, state)
-    if state.object_approach.fallback_clue is None:
+    if goal.search_mode is SearchMode.OBJECT and state.object_approach.fallback_clue is None:
         state = replace(state, object_approach=replace(state.object_approach, fallback_clue=clue))
     if clue.map_frame_id != frame.obstacle_map.frame_id:
         return discard_object_clue(state, "物体线索与当前地图坐标系不同。")
-    if state.phase is SearchPhase.CONFIRMING_SCENE:
-        return object_result(state, "scene.confirm", "等待到场环视确认。",
-                             status=NavigationStatus.NEEDS_SCENE_CONFIRMATION)
     if state.phase is SearchPhase.REVISITING_TARGET:
         return _return_to_capture(frame, state)
     if state.phase is SearchPhase.APPROACHING_OBJECT:
@@ -72,10 +68,11 @@ def continue_target_search(
             return plan_approach(frame, state)
         # 上一周期的停靠命令已同步执行完成；运动失败会清空 destination。
         if goal.search_mode is SearchMode.SCENE:
+            # 接近线索物体只改变观察位置。场景成功只来自视频检测。
             return object_result(
-                replace(state, phase=SearchPhase.CONFIRMING_SCENE),
-                "scene.confirm", "物体停靠已完成，环视确认后才能完成场景任务。",
-                status=NavigationStatus.NEEDS_SCENE_CONFIRMATION,
+                reset_scan_after_move(replace(state, object_approach=ObjectApproachState())),
+                "scene.guided", "已接近关联物体，继续从当前位置寻找目标场景。",
+                clue_id=clue.clue_id, class_text=clue.class_text,
             )
         return object_result(
             replace(state, phase=SearchPhase.COMPLETE, active_target_clue=None),
@@ -102,7 +99,7 @@ def continue_target_search(
 
 
 def continue_object_history(frame: NavigationFrame, state: SearchState) -> Optional[NavigationResult]:
-    """当前线索失败后先处理已采集的队列；全部历史都无法定位时才保底返回。"""
+    """当前线索失败后先处理剩余线索，全部历史都无法定位时才保底返回。"""
     context = state.object_approach
     if context.fallback_clue is None:
         return None
@@ -169,47 +166,23 @@ def discard_object_clue(state: SearchState, reason: str, **details) -> Navigatio
     )
 
 
-def plan_scene_turns(frame: NavigationFrame, *, max_views: int) -> tuple[float, ...]:
-    """给出每次采图后的底盘目标朝向（世界系弧度），最后一次转回起始朝向。"""
-    _, fov = horizontal_camera_view(frame)
-    # 按水平视场保留至少 20% 的重叠，单次转向不超过 90°。
-    count = max(4, math.ceil(2 * math.pi / (0.8 * fov)))
-    if count > max_views:
-        raise RuntimeError("相机视场过小，完整环视会超过现有快照上限")
-    step = 2 * math.pi / count
-    return tuple(frame.pose.yaw_rad + index * step for index in range(1, count + 1))
-
-
-def scene_turn(
-    state: SearchState, pose: Pose2D, heading_rad: float, index: int, count: int,
-) -> NavigationResult:
-    """按本帧实测朝向计算转角，避免累积前几次转向的误差。"""
-    turn_rad = shortest_turn_to_heading(pose.yaw_rad, heading_rad)
-    return object_result(state, "scene.turn", "停靠后原地环视，停稳采图。",
-        action=NavigationAction(ActionKind.TURN_IN_PLACE,
-            command=RelativePoseCommand(yaw_rad=turn_rad), purpose=ActionPurpose.SCENE_TURN),
-        view_index=index, view_count=count)
-
-
-def scene_turn_failure(
-    state: SearchState, frame: NavigationFrame, map_id: str, heading_rad: float,
-) -> Optional[NavigationResult]:
-    """环视中坐标系改变或实际转向偏差过大时，放弃这条线索。"""
-    if frame.obstacle_map.frame_id != map_id:
-        return discard_object_clue(state, "环视期间地图坐标系改变，放弃当前线索。")
-    error = abs(shortest_turn_to_heading(frame.pose.yaw_rad, heading_rad))
-    if error > TURN_TOLERANCE_RAD:
-        return discard_object_clue(state, "环视转向未到达预期朝向，放弃当前线索。",
-                                   heading_error_rad=error)
-    return None
-
-
-def finish_scene_confirmation(state: SearchState, confirmed: bool, **details) -> NavigationResult:
-    """场景唯一成功出口；未确认时回到原物体线索恢复流程。"""
-    if confirmed:
-        return object_result(replace(state, phase=SearchPhase.COMPLETE, active_target_clue=None),
-            "scene.complete", "到场环视确认通过，场景搜索完成。", **details)
-    return discard_object_clue(state, "到场环视未确认目标场景，继续物体搜索。", **details)
+def target_stopped(state: SearchState, scene=None) -> NavigationResult:
+    """运行层已确认停车。取消的探索不能算到达，物体还需在最新地图上定位。"""
+    stopped = reset_scan_after_move(state)
+    if scene is None:
+        previous = state.object_approach
+        stopped = replace(stopped, object_approach=ObjectApproachState(
+            fallback_clue=previous.fallback_clue, history_localized=previous.history_localized,
+        ))
+        return result(NavigationStatus.OK, stopped, "object.detected",
+                      "已确认目标物体并停车，将用命中帧定位。")
+    pose = scene["pose"]
+    heading_deg = math.degrees(scene["heading_world_rad"]) % 360
+    return result(
+        NavigationStatus.OK, replace(stopped, phase=SearchPhase.COMPLETE), "scene.found",
+        f"已看到{scene['target']}并停车。观察位置 ({pose['x_m']:.2f}, {pose['y_m']:.2f}) m，"
+        f"相机朝向 {heading_deg:.1f}°。", details=scene,
+    )
 
 
 def recover_object_motion(

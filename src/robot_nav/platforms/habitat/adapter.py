@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import math
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,13 +58,15 @@ class HabitatChassisAdapter:
         config: HabitatConfig,
         on_motion_frame: Optional[MotionFrameCallback] = None,
         on_motion_plan: Optional[MotionPlanCallback] = None,
-        on_sensor_frame: Optional[MotionFrameCallback] = None,
+        on_rgbd_frame: Optional[Callable[[CameraSample], None]] = None,
+        stop_requested: Optional[threading.Event] = None,
     ) -> None:
         self._validate_config(config)
         self.config = config
         self._on_motion_frame = on_motion_frame
         self._on_motion_plan = on_motion_plan
-        self._on_sensor_frame = on_sensor_frame
+        self._on_rgbd_frame = on_rgbd_frame
+        self._stop_requested = stop_requested if stop_requested is not None else threading.Event()
         self._habitat_sim = self._import_habitat_sim()
         self._sim = None
         self._agent = None
@@ -86,39 +89,16 @@ class HabitatChassisAdapter:
         self._require_open()
         observations = self._sim.get_sensor_observations()
         pose = self._pose_from_agent_state(self._agent.get_state())
+        sample = self._publish_camera_sample(observations, pose)
         self._update_observed_cells(pose)
-        frame = self._build_navigation_frame(observations, pose)
-        if self._on_sensor_frame is not None:
-            self._on_sensor_frame(frame)
-        return frame
+        return self._build_navigation_frame(sample)
 
-    def read_camera_burst(self, count: int) -> Tuple[CameraSample, ...]:
-        """停在同一位置独立渲染每帧，不推进动作、更新地图或重复发布视频。"""
+    def advance_video(self) -> None:
+        """在导航线程渲染一帧视频，不执行动作或更新地图。"""
         self._require_open()
-        if type(count) is not int or count < 1:
-            raise ValueError("连拍帧数必须为正整数")
+        observations = self._sim.get_sensor_observations()
         pose = self._pose_from_agent_state(self._agent.get_state())
-        intrinsics = self._camera_intrinsics()
-        extrinsics = CameraExtrinsics(height_m=self.config.sensor_height_m)
-        samples = []
-        for _ in range(count):
-            observations = self._sim.get_sensor_observations()
-            timestamp_s = time.monotonic()
-            if samples and timestamp_s <= samples[-1].timestamp_s:
-                raise RuntimeError("Habitat 连拍采集时间未递增")
-            # 渲染器可能复用传感器缓冲区，每次保留独立的 RGB 和深度。
-            rgb = observations["color_sensor"][:, :, :3].copy()
-            depth = observations["depth_sensor"]
-            if depth.ndim == 3:
-                depth = depth.squeeze(axis=2)
-            depth = depth.copy()
-            rgb.setflags(write=False)
-            depth.setflags(write=False)
-            samples.append(CameraSample(
-                rgb=rgb, depth_m=depth, intrinsics=intrinsics, pose=pose,
-                timestamp_s=timestamp_s, extrinsics=extrinsics, map_frame_id=MAP_FRAME_ID,
-            ))
-        return tuple(samples)
+        self._publish_camera_sample(observations, pose)
 
     def send_relative_pose(self, command: RelativePoseCommand) -> None:
         """沿 navmesh 逐步移动到相对目标，再转到命令指定朝向。"""
@@ -264,20 +244,35 @@ class HabitatChassisAdapter:
             yaw_rad=0.0,
         )
 
-    def _build_navigation_frame(
-        self,
-        observations: Any,
-        pose: Pose2D,
-    ) -> NavigationFrame:
-        """把同一步的 Habitat 观测与位姿转换为统一导航帧。"""
+    def _publish_camera_sample(self, observations: Any, pose: Pose2D) -> CameraSample:
+        """渲染器可能复用缓冲区。复制同一次观测后只发布一次，导航帧也从该样本构造。"""
+        timestamp_s = time.monotonic()
+        rgb = observations["color_sensor"][:, :, :3].copy()
+        depth = observations["depth_sensor"]
+        if depth.ndim == 3:
+            depth = depth.squeeze(axis=2)
+        depth = depth.copy()
+        rgb.setflags(write=False)
+        depth.setflags(write=False)
+        sample = CameraSample(
+            rgb=rgb, depth_m=depth, intrinsics=self._camera_intrinsics(), pose=pose,
+            timestamp_s=timestamp_s, extrinsics=CameraExtrinsics(height_m=self.config.sensor_height_m),
+            map_frame_id=MAP_FRAME_ID,
+        )
+        if self._on_rgbd_frame is not None:
+            self._on_rgbd_frame(sample)
+        return sample
+
+    def _build_navigation_frame(self, sample: CameraSample) -> NavigationFrame:
+        """把当前地图和同一步的 RGB-D、位姿组合成导航帧。"""
         return NavigationFrame(
-            timestamp_s=time.monotonic(),
-            pose=pose,
+            timestamp_s=sample.timestamp_s,
+            pose=sample.pose,
             obstacle_map=self._build_obstacle_map(),
-            depth=depth_rows(observations["depth_sensor"]),
-            rgb=rgb_rows(observations["color_sensor"]),
-            camera_intrinsics=self._camera_intrinsics(),
-            camera_extrinsics_in_robot=CameraExtrinsics(height_m=self.config.sensor_height_m),
+            depth=depth_rows(sample.depth_m),
+            rgb=rgb_rows(sample.rgb),
+            camera_intrinsics=sample.intrinsics,
+            camera_extrinsics_in_robot=sample.extrinsics,
         )
 
     def _camera_intrinsics(self) -> CameraIntrinsics:
@@ -394,6 +389,8 @@ class HabitatChassisAdapter:
             for value in (command.forward_m, command.left_m, command.yaw_rad)
         ):
             raise ValueError("command 必须为有限 RelativePoseCommand")
+        if self._stop_requested.is_set():
+            return
 
         state = self._agent.get_state()
         start_pose = reference_pose or self._pose_from_agent_state(state)
@@ -405,7 +402,8 @@ class HabitatChassisAdapter:
                 self._follow_path(target, known_space_map)
             finally:
                 self._report_motion_plan(None, ())
-        self._turn_to_world_yaw(target_yaw_world)
+        if not self._stop_requested.is_set():
+            self._turn_to_world_yaw(target_yaw_world)
 
     def _plan_relative_target(
         self,
@@ -463,12 +461,13 @@ class HabitatChassisAdapter:
             ) from exc
 
         for step, action in enumerate(actions):
-            if action is None:
+            if action is None or self._stop_requested.is_set():
                 break
             # 首步已查。后续每步按新位姿重算剩余路径，约束仍以决策时的地图为准。
             if step > 0 and known_space_map is not None:
                 self._check_known_space_path(target, known_space_map)
-            self._step_action(action)
+            if not self._step_action(action):
+                return
 
     def _check_known_space_path(self, target: Any, obstacle_map: ObstacleMap) -> None:
         """每个离散动作前检查剩余路径；超限时尚未下发下一步，直接返回失败。"""
@@ -506,20 +505,23 @@ class HabitatChassisAdapter:
             if abs(difference) <= tolerance_rad:
                 return
             action = "turn_left" if difference > 0.0 else "turn_right"
-            self._step_action(action)
+            if not self._step_action(action):
+                return
         raise RuntimeError("Habitat 无法在有限动作内转到目标朝向")
 
-    def _step_action(self, action: Any) -> None:
-        """执行一个 Habitat 动作，更新地图并按需发布该步传感器帧。"""
+    def _step_action(self, action: Any) -> bool:
+        """执行一步并发布传感器帧，返回是否还可继续运动。"""
+        # 路径检查和渲染期间也可能收到停止请求，最后一步下发前再核对。
+        if self._stop_requested.is_set():
+            return False
         observations = self._sim.step(action)
         pose = self._pose_from_agent_state(self._agent.get_state())
         self._update_observed_cells(pose)
-        if self._on_sensor_frame is not None or self._on_motion_frame is not None:
-            frame = self._build_navigation_frame(observations, pose)
-            if self._on_sensor_frame is not None:
-                self._on_sensor_frame(frame)
+        if self._on_rgbd_frame is not None or self._on_motion_frame is not None:
+            sample = self._publish_camera_sample(observations, pose)
             if self._on_motion_frame is not None:
-                self._on_motion_frame(frame)
+                self._on_motion_frame(self._build_navigation_frame(sample))
+        return not self._stop_requested.is_set()
 
     def _report_motion_plan(
         self,

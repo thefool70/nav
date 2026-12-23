@@ -2,7 +2,7 @@
   "navigation": {
     "_comments": {
       "target": "物体或场景的中英文名称或编号。为 null 时运行导航须通过 --target 指定。",
-      "search_mode": "object 搜索具体物体，scene 根据关联物体接近场景，停靠后环视投票。",
+      "search_mode": "object 定位并停靠，scene 看到目标场景并确认停车即完成，关联物体只用于引导。",
       "max_cycles": "最大决策周期数，不计等待后台感知结果的空转周期。",
       "debug_frontier": "true 在终端打印 Frontier 候选及排序依据。",
       "max_unknown_path_m": "剩余规划路径中允许经过未知区域及地图外的累计长度（米）；超过后取消。"
@@ -19,7 +19,7 @@
       "object_python": "视觉模型使用的 Python 解释器，为 null 时自动选择已有 robot-nav 环境或当前解释器。",
       "object_device": "视觉模型推理设备，例如 cuda 或 cpu，与仿真渲染设备独立。",
       "vision_model_dir": "两种任务均从该目录加载 Hot62 R3 检测权重与配套场景头。",
-      "detection_frequency_hz": "视频检测频率上限（Hz），取最新帧，扫描图和环视图另行处理。",
+      "detection_frequency_hz": "移动和扫描共用的视频检测频率上限（Hz），每次取最新帧。",
       "object_timeout_s": "一次视觉模型请求的超时时间（秒）。",
       "detection_confidence": "两种搜索模式共用的单帧物体检测阈值，多帧确认前生效。"
     },

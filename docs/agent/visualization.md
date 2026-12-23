@@ -64,36 +64,43 @@ Habitat 示例 `apartment_1.glb` 缺少 `.scn` 或 `info_semantic.json` 的警�
 - 离线用 `rerun.dataframe.load_recording(path)` 读 `frame` 时间线。Arrow 转 Python 前可省略
   `log_time` 或先转为整数，避免无 pandas 时纳秒时间戳转换失败。
 - `rerun_view.py::_begin_sample` 为决策、运动帧、底盘状态和感知事件分别推进
-  `frame`。`log_motion_plan` 通常复用当前帧。环视每个方向的融合结果和整圈投票各有一帧。
-- `perception_trace.py` 的 C 为决策回调次数。`pipeline/navigation_loop.py::_confirm_scene_at_target`
-  在一个导航周期内可多次调用 `on_cycle`。跨 JSONL 与 RRD 用 J、线索 ID、拍摄时间或动作 ID 关联。
+  `frame`。`log_motion_plan` 通常复用当前帧。`scene_found` 和同一次推理的 `vision_frame` 各有一帧。
+- `perception_trace.py` 的 C 为决策回调次数，Video 编号为推理计数。跨 JSONL 与 RRD 用
+  `frame_count`、拍摄时间、J、线索 ID 或动作 ID 关联。
 
-## 按 Hot62 R3 检测任务和场景投票回放
+## 按 Hot62 R3 检测任务和场景发现回放
 
 | 要查的内容 | RRD 实体 | 读法 |
 |---|---|---|
-| 实时视频与任务摘要 | `model/perception/summary` | 两种任务都在 Debug → Perception 顶部比较 Single frame 与 Fused 的场景、物体。Video 编号对应 `vision_frame.frame_count`。下方最近 8 个 J 显示检测结果、融合场景和接收周期 C |
-| 检测任务何时被采用 | `model/hot62/jobs/J000001` | 对照 `detection`、`received_cycle` 和 `clue_ids`。扫描正常执行也可能没有检出，视频只有接纳的命中才建 J。检测结果可在记录 completed 之前被接收 |
-| 检测画面 | `world/observations/J000001/V1`、`observations/focus` | Hot62 R3 detections 先显示融合后首选框 `detection`，产生线索后显示导航实际选择的 `selected_detection`。两者不同时检查实例否决记录。扫描排队时显示首帧，完成后 `V1/rgb` 对应 `completed.representative` 指定的原图 |
+| 实时视频与最近记录 | `model/perception/summary` | 两种任务都在 Debug → Perception 顶部比较 Latest frame 与 Fused。Video 编号对应 `vision_frame.frame_count`。下方最近 8 个 J 显示来源、帧号、物体、场景和导航接收情况 |
+| 视频线索与扫描覆盖 | `model/hot62/jobs/J000001` | 仅 `completed` 创建 J。`source=scan` 记录已检查的方向，显示 coverage，即使检出物体也不再次生成线索。`source=video` 是已接纳的命中，待接收时显示 pending，接收后显示周期 C 和是否生成线索 |
+| 检测画面 | `world/observations/J000001/V1`、`observations/focus` | `V1/rgb` 保存 `completed.representative` 对应的原图。Hot62 R3 detections 在该图上显示任务的 `detection`。视频线索使用接纳的物体框，可能与同帧最高分的已处理物体不同 |
 | 定位用的框 | `model/hot62/localization` | Localization box 在拍摄原图上画出用于定位的检测框。对照 `object_localized` 的任务 ID、拍摄时间、`target_source` 和 `target_world_xy`，出现框不代表已得到坐标 |
-| 环视原图 | `model/scene/views/V1` 等 | 每轮从 V1 开始重新编号。按 `scene_view` 的 `timestamp_s` 和 `view_id` 核对，回看旧轮次需先切回对应的时间点 |
-| 整圈场景判断 | `model/scene/summary` | 仅场景模式显示 Scene vote。每个方向一行，含朝向、融合场景、帧票数与线索物体。点击 V 编号看代表图。整圈投票每个有效方向只算一票，U00 不计票 |
+| 首次发现场景 | `model/scene/found` | `scene_found` 只记录一次。点击 Perception 顶部的“查看命中帧”核对该窗口末帧、票数、地图系和时间。车身位置和相机朝向对应拍摄时刻，不能据此推断场景中心或最终停车位置 |
 
-视频、扫描和环视均由感知模块计算融合结果。对照 `scene_label` 与 `scene_votes / sample_count`。
+场景任务全程判断同一目标标签是否在最近至多 5 帧中命中至少 3 帧。核对 `scene_found`
+与导航决策 `scene.found`。场景发现独立于物体 J 和停靠，后续实时帧不会覆盖命中摘要。
+物体任务也显示场景分类，但不触发场景完成。对照 `scene_label` 与 `scene_votes / sample_count`。
 `R03 厨房 (3/5)` 表示窗口内 5 帧中有 3 帧判为厨房。`U00 未知 (已知最高 2/5)` 表示得票最多的
 已知场景仅获 2 票。单帧为 U00 时隐藏 `raw_scene_confidence`，该值属于被拒识的候选场景。
-视频的 `raw_detection` 是单帧首选框，外层 `found`、`class_text`、`confidence` 对应通过融合的物体。物体旁的分数为该帧置信度，括号为首选实例命中帧数 `object_votes` 与窗口帧数 `sample_count`。
+在 `vision_frame` 中，`raw_detection` 和 `raw_scene_label` 对应最新推理帧。外层 `found`、
+`class_text`、`confidence` 对应融合结果，可能来自最近 5 帧中较早的重复命中。物体旁的分数来自
+代表帧，括号内为命中帧数 `object_votes` 与窗口帧数 `sample_count`。核对定位时用代表图的拍摄时间和位姿。
+
+决策的 `clue_admission_paused` 只表示暂停接纳新线索，视频仍继续推理。用 `vision_video_frames`
+核对视频进度，用 `semantic_snapshot_count`、`semantic_clues_waiting` 核对快照和待处理线索。
+对照 `semantic_received_jobs` 中的 `job_id` 与 `clue_ids` 判断哪次视频命中转成了线索。
 
 `semantic_world.py::_render_job_markers` 在 `world/jobs/J000001` 用真实拍摄位置展示任务，
 相距不足 0.45 m 的任务聚合。优先显示焦点和活动任务，普通结束任务只保留最近三个位置。
 在 `observations/index` 找全部 J 和原图链接。`observations/focus` 自动选图，独立于 Viewer Selection。
 World history 的 V1 点沿拍摄方向前移 0.30 m，箭头起点才是拍摄位置。
-扫描与视频的箭头均指向相机水平视场中心。检测命中但未产生线索，或排队线索被
-`scene_objects_rejected` 排除时，标记为蓝色 `checked`。原始检测结果仍保留在 J 记录中。
+扫描与视频的箭头均指向相机水平视场中心。扫描覆盖和未产生线索的视频命中标记为
+蓝色 `checked`。仅 `object.complete` 将对应的物体 J 标记为 `complete`。
 
 `observation_card.py` 生成预览卡。节点只附加 `Image.buffer / Image.format`，
 避免整张图铺在 World。点实例悬浮只显示部分字段，可双击选中整个实体查看卡片。
-`perception_trace.py` 保留任务摘要和当前环视的文本行，场景投票由感知模块计算。
+`perception_trace.py` 只记录感知给出的票数和结论，不在显示层重算。
 
 ## 地图和轨迹错位，或动作反馈看似重复
 

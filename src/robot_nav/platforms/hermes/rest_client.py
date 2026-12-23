@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import struct
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
@@ -23,6 +24,10 @@ from robot_nav.platforms.hermes.config import is_finite_number
 
 class HermesActionError(RuntimeError):
     """Hermes 已接受 Action，但规划执行失败或未在时限内结束。"""
+
+
+class HermesStopRequested(Exception):
+    """通知导航线程结束当前命令，由适配器取消并确认停稳。"""
 
 
 @dataclass(frozen=True)
@@ -245,6 +250,7 @@ class HermesRestClient:
         poll_interval_s: float,
         on_poll: Optional[Callable[[int, str], Optional[float]]] = None,
         require_success: bool = True,
+        stop_requested: Optional[threading.Event] = None,
     ) -> None:
         """等待 Action 结束；主动取消后可关闭成功要求，以确认已进入终态。"""
         if isinstance(action_id, bool) or not isinstance(action_id, int):
@@ -256,6 +262,8 @@ class HermesRestClient:
 
         deadline = time.monotonic() + float(timeout_s)
         while True:
+            if stop_requested is not None and stop_requested.is_set():
+                raise HermesStopRequested
             payload = _require_mapping(
                 self._request_json(
                     "GET", f"/api/core/motion/v1/actions/{action_id}"
@@ -296,7 +304,12 @@ class HermesRestClient:
             # 临近到位时由监控器缩短下次查询间隔，常规监控仍按配置频率执行。
             next_poll_s = on_poll(status, stage) if on_poll is not None else None
             interval_s = poll_interval_s if next_poll_s is None else min(poll_interval_s, next_poll_s)
-            time.sleep(max(0.0, min(interval_s, deadline - time.monotonic())))
+            delay = max(0.0, min(interval_s, deadline - time.monotonic()))
+            # 仅主动执行时允许提前唤醒。取消后的终态确认不传入停止事件。
+            if stop_requested is None:
+                time.sleep(delay)
+            elif stop_requested.wait(delay):
+                raise HermesStopRequested
 
     def get_current_action(self) -> Mapping[str, Any]:
         """无当前任务时固件返回 404；通信失败不能当作空闲。"""

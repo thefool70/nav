@@ -96,7 +96,7 @@ def commit_frontier_move(
         (
             "已回到父节点，按保存顺序恢复该节点仍有效的探索方向。"
             if resuming
-            else "优先探索新 Frontier，其余新方向暂存；等待完整移动结束后再决策。"
+            else "优先探索新 Frontier，其余新方向暂存。"
         ),
         NavigationAction(
             ActionKind.MOVE_TO_POSE,
@@ -324,15 +324,15 @@ def recover_frontier_motion(
 
 
 def wait_for_semantics_or_finish(state: SearchState) -> NavigationResult:
-    """没有可走方向时先排空已提交的检测；待处理不等于目标不存在。"""
+    """没有可走方向时，先处理已经接纳的线索。"""
     pending = state.pending_semantic_jobs
     return result(
         NavigationStatus.OK if pending else NavigationStatus.NO_SOLUTION,
         replace(state, phase=SearchPhase.WAITING_FOR_SEMANTICS if pending else SearchPhase.FAILED),
         "perception.wait" if pending else "explore.exhausted",
         (
-            f"没有剩余有效探索方向，保持当前位置等待 {pending} 项视觉工作。"
-            if pending else "当前分支已退完，视觉队列已处理完，没有剩余有效探索方向。"
+            f"没有剩余有效探索方向，保持当前位置等待处理 {pending} 条线索。"
+            if pending else "当前分支已退完，目标线索已处理完，没有剩余有效探索方向。"
         ),
         details={
             "blocked_frontier_region_count": len(state.blocked_frontier_regions),

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import math
+import threading
 from pathlib import Path
+from typing import Optional
 
 from robot_nav.interfaces.chassis import MotionStalledError, RecoverableMotionError
 from robot_nav.interfaces.types import CameraExtrinsics, RelativePoseCommand
@@ -45,7 +47,7 @@ def create_chassis(
     on_action_progress=print,
     on_chassis_status=None,
     on_rgbd_frame=None,
-    on_sensor_frame=None,
+    stop_requested: Optional[threading.Event] = None,
 ):
     """将环境参数与公共回调接到具体 Adapter；采样时机由设备实现决定。"""
     if args.adapter == "habitat":
@@ -58,7 +60,8 @@ def create_chassis(
             ),
             on_motion_frame=on_motion_frame,
             on_motion_plan=on_motion_plan,
-            on_sensor_frame=on_sensor_frame,
+            on_rgbd_frame=on_rgbd_frame,
+            stop_requested=stop_requested,
         )
     if args.adapter != "hermes":
         raise ValueError(f"未知 Adapter：{args.adapter}")
@@ -96,6 +99,7 @@ def create_chassis(
         on_motion_plan=on_motion_plan,
         on_chassis_status=on_chassis_status,
         on_rgbd_frame=on_rgbd_frame,
+        stop_requested=stop_requested,
         reset_maps=not args.preflight_only,
     )
 
@@ -158,10 +162,7 @@ def _move_hermes_forward_on_start(chassis: HermesAdapter, distance_m: float) -> 
     """Hermes 正式导航启动后先沿当前底盘朝向规划前移一段固定距离。"""
     if distance_m == 0:
         return
-    print(
-        "Hermes 启动动作：先沿当前朝向前移 "
-        f"{distance_m:.1f} m，再开始语义搜索。"
-    )
+    print(f"Hermes 启动时计划沿当前朝向前移 {distance_m:.1f} m，途中持续检测目标。")
     try:
         chassis.send_relative_pose(RelativePoseCommand(forward_m=distance_m))
     except (MotionStalledError, RecoverableMotionError) as exc:

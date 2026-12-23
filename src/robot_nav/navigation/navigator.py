@@ -1,4 +1,4 @@
-"""搜索决策入口：检查输入、接收感知增量、分派扫描／探索／目标处理及运动恢复。
+"""搜索决策入口：检查输入、分派扫描／探索／目标处理及运动恢复。
 
 从 navigate 阅读正常分派，从 apply_execution_result 阅读执行反馈。
 所有跨周期搜索信息保存在 SearchState；本模块不读设备、不请求模型或写文件。"""
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from typing import Optional, Tuple
+from typing import Optional
 
 from robot_nav.interfaces.types import (
     ActionExecutionResult,
@@ -21,8 +21,6 @@ from robot_nav.interfaces.types import (
     SearchState,
     TargetSearchGoal,
     result,
-    ObservationView,
-    TargetClue,
 )
 from robot_nav.navigation.exploration import (
     continue_backtracking,
@@ -33,7 +31,6 @@ from robot_nav.navigation.frontiers import DecisionContext
 from robot_nav.navigation.scan import continue_scanning, recover_scan_turn
 from robot_nav.navigation.target_search import (
     continue_target_search,
-    discard_object_clue,
     recover_object_motion,
 )
 
@@ -61,30 +58,11 @@ def navigate(
     return continue_scanning(cycle, state)
 
 
-def receive_perception(
-    state: SearchState, observed_views: Tuple[ObservationView, ...] = (),
-    *, pending: int, pending_views: Tuple[ObservationView, ...],
-    clue: Optional[TargetClue] = None,
-) -> SearchState:
-    """检测完成的扫描视角才登记为已检查，刚提交的视角仍保持待检测。"""
-    # 接收是增量归并；相同拍摄时刻的覆盖只登记一次，pending 不冒充已检查。
-    timestamps = {view.timestamp_s for view in state.observed_views}
-    return replace(
-        state,
-        observed_views=state.observed_views + tuple(
-            view for view in observed_views if view.timestamp_s not in timestamps),
-        pending_semantic_jobs=pending,
-        pending_observation_views=pending_views,
-        active_target_clue=state.active_target_clue if clue is None else clue,
-    )
-
-
 def target_handling_active(state: SearchState) -> bool:
-    """目标处理或终态期间暂停普通队列，不消费下一条线索。"""
+    """目标处理或终态期间暂停普通线索接纳，不消费下一条线索。"""
     return state.active_target_clue is not None or state.phase in (
         SearchPhase.REVISITING_TARGET, SearchPhase.LOCALIZING_OBJECT,
         SearchPhase.APPROACHING_OBJECT, SearchPhase.COMPLETE,
-        SearchPhase.CONFIRMING_SCENE,
         SearchPhase.FAILED, SearchPhase.STOPPED,
     )
 
@@ -148,8 +126,6 @@ def _recover_motion(
         return recover_object_motion(purpose, state, execution.reason)
     if purpose is ActionPurpose.SCAN_TURN:
         return recover_scan_turn(state, execution.reason)
-    if purpose is ActionPurpose.SCENE_TURN:
-        return discard_object_clue(state, execution.reason)
     if purpose is ActionPurpose.BACKTRACK:
         return recover_backtrack_issue(
             state, execution.reason,

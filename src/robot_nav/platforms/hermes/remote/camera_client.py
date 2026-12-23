@@ -74,6 +74,11 @@ class RemoteD435iCamera:
                     continue
                 received = time.monotonic()
                 capture = decode_capture(parts, self._msgpack, self._np)
+                # 重复包不能给窗口添票，也不能把已经停滞的相机当作仍在采集。
+                if self._latest is not None and capture.timestamp_s <= self._latest.timestamp_s:
+                    if received - last_received > self._timeout_s:
+                        raise RuntimeError("ZMQ RGB-D/位姿采集时间未更新")
+                    continue
                 with self._condition:
                     self._latest = capture
                     self._received_s = received

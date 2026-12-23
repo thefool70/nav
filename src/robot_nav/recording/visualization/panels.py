@@ -46,10 +46,7 @@ def motion_status_text(
         ),
     ]
     headings = result.state.scan_headings_world_rad
-    lines.append(
-        f"Hot62 R3 pending={result.state.pending_semantic_jobs} "
-        f"queued views={len(result.state.pending_observation_views)}"
-    )
+    lines.append(f"Hot62 R3 pending={result.state.pending_semantic_jobs}")
     if result.state.active_target_clue is not None:
         lines.append(f"target clue: {result.state.active_target_clue.clue_id}")
     approach = result.state.object_approach
@@ -227,16 +224,17 @@ def status_lines(
 
 
 def _scan_status_lines(result):
-    """汇总队列计数、扫描计划与覆盖情况。"""
+    """汇总视频检测、线索、扫描计划和覆盖情况。"""
     lines = []
     details = result.debug.details
-    lines.append(
-        "Hot62 R3 queue: "
-        f"pending={result.state.pending_semantic_jobs}, "
-        f"finished={details.get('semantic_finished', 0)}, "
-        f"active={details.get('semantic_active_job')}, "
-        f"pending views={len(result.state.pending_observation_views)}"
-    )
+    if "vision_video_frames" in details:
+        lines.append(
+            f"Hot62 R3 frames={details['vision_video_frames']}, "
+            f"snapshots={details['semantic_snapshot_count']}, "
+            f"waiting clues={details['semantic_clues_waiting']}"
+        )
+        if details["clue_admission_paused"]:
+            lines.append("New clues paused. Video detection continues.")
     if "scan_heading_count" in details:
         target_heading_deg = math.degrees(
             float(details.get("target_heading_world_rad", 0.0))

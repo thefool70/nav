@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from typing import Any, Callable, Mapping, Optional, Protocol, Tuple
 
 from robot_nav.interfaces.geometry import (
@@ -29,6 +29,7 @@ from robot_nav.platforms.hermes.rest_client import (
     HermesRestClient,
     HermesRobotHealth,
     HermesSlamState,
+    HermesStopRequested,
 )
 from robot_nav.platforms.hermes.virtual_walls import VirtualWalls
 from robot_nav.platforms.realsense import D435iCapture
@@ -38,15 +39,6 @@ from robot_nav.recording.timing import TimingSpans, measure_stage
 
 MotionFrameCallback = Callable[[NavigationFrame], None]
 ActionProgressCallback = Callable[[str], None]
-
-
-@dataclass
-class _CameraBurst:
-    """导航线程临时登记一次连拍，相机线程只向当前请求交付新包。"""
-
-    count: int
-    started_s: float = field(default_factory=time.monotonic)
-    samples: list[CameraSample] = field(default_factory=list)
 
 
 class RgbdCamera(Protocol):
@@ -71,7 +63,8 @@ class HermesAdapter:
         *,
         camera_factory: Callable[..., RgbdCamera],
         on_chassis_status: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
-        on_rgbd_frame=None,
+        on_rgbd_frame: Optional[Callable[[CameraSample], None]] = None,
+        stop_requested: Optional[threading.Event] = None,
         reset_maps: bool = False,
     ) -> None:
         validate_hermes_config(config)
@@ -81,10 +74,7 @@ class HermesAdapter:
         self._on_chassis_status = on_chassis_status
         self._on_rgbd_frame = on_rgbd_frame
         self._frame_build_lock = threading.Lock()
-        # 地图与连拍共用采集状态通知，任一后台错误或关闭都唤醒等待方。
         self._map_condition = threading.Condition()
-        self._camera_burst: Optional[_CameraBurst] = None
-        self._last_capture_s = -math.inf
         # 地图线程发布实时激光历史图；相机与激光独立更新，不宣称同时采集。
         self._latest_laser: Optional[LaserSnapshot] = None
         self._camera_slopes: Optional[Tuple[float, float]] = None
@@ -106,6 +96,7 @@ class HermesAdapter:
             add_wall=self._add_wall,
             report_progress=self._report_action_progress,
             on_motion_plan=on_motion_plan,
+            stop_requested=stop_requested,
         )
         try:
             if reset_maps:
@@ -135,65 +126,31 @@ class HermesAdapter:
         self._raise_continuous_frame_error()
         return self._capture_frame()
 
-    def read_camera_burst(self, count: int) -> Tuple[CameraSample, ...]:
-        """停稳后从相机回调收集一组新包，不读地图，不把同一包再交给视频检测。"""
-        if type(count) is not int or count < 1:
-            raise ValueError("连拍帧数必须为正整数")
-        if self.config.camera is None or self._on_rgbd_frame is None:
-            raise RuntimeError("停稳连拍需要启用导航相机采集")
-        # USB 直连还需读取位姿。整组共用一个等待上限，重复包不会续期。
-        timeout_s = self.config.camera.wait_timeout_s + self.config.request_timeout_s
-        with self._map_condition:
-            if self._camera_burst is not None:
-                raise RuntimeError("已有相机连拍请求正在等待")
-            burst = _CameraBurst(count)
-            try:
-                self._camera_burst = burst
-                ready = self._map_condition.wait_for(lambda: (
-                    len(burst.samples) == count or self._continuous_frame_error is not None
-                    or self._continuous_frame_stop.is_set()
-                ), timeout=timeout_s)
-                self._raise_continuous_frame_error()
-                if self._continuous_frame_stop.is_set():
-                    raise RuntimeError("Hermes 数据采集已关闭")
-                if not ready:
-                    raise RuntimeError(f"等待停稳连拍超时，只收到 {len(burst.samples)}/{count} 个新帧")
-                return tuple(burst.samples)
-            finally:
-                self._camera_burst = None
+    def advance_video(self) -> None:
+        """独立相机线程持续发布视频，等待感知时只需把采集故障传回导航线程。"""
+        self._raise_continuous_frame_error()
 
     def stop(self) -> None:
-        """没有下一动作或需要原地处理时，取消残留 Action 并确认终态。"""
-        if self._motion.action_pending:
-            try:
-                self._motion.cancel_active_action()
-            finally:
-                self._camera_after_s = time.monotonic()
+        """取消残留 Action。中断请求还需确认实际停稳，包括刚进入终态的动作。"""
+        if self._motion.stop():
+            self._camera_after_s = time.monotonic()
 
     def send_relative_pose(self, command: RelativePoseCommand) -> None:
         """执行普通运动，用于启动、标定、转向和相对位姿运动。"""
-        try:
-            self._send_relative_pose(command)
-        finally:
-            self._camera_after_s = time.monotonic()
+        self._send_relative_pose(command)
 
     def send_relative_pose_in_known_space(
         self, command: RelativePoseCommand, obstacle_map: ObstacleMap,
         *, reference_pose: Pose2D,
     ) -> None:
         """按决策位姿固定世界目标，用同帧地图约束实际路径。"""
-        try:
-            self._send_relative_pose(
-                command, known_space_map=obstacle_map, reference_pose=reference_pose,
-            )
-        finally:
-            self._camera_after_s = time.monotonic()
+        self._send_relative_pose(command, known_space_map=obstacle_map, reference_pose=reference_pose)
 
     def close(self) -> None:
         """退出先取消遗留动作，再关闭采集；取消失败仍显式上报。"""
         cancellation_error = None
         try:
-            self._motion.cancel_active_action()
+            self.stop()
         except RuntimeError as exc:
             cancellation_error = exc
         self._continuous_frame_stop.set()
@@ -224,7 +181,7 @@ class HermesAdapter:
         if camera is not None:
             camera.close()
         if cancellation_error is not None:
-            raise RuntimeError(f"退出时取消 Hermes Action 失败：{cancellation_error}") from cancellation_error
+            raise RuntimeError(f"退出时停止 Hermes 失败：{cancellation_error}") from cancellation_error
 
     def __enter__(self) -> "HermesAdapter":
         return self
@@ -249,16 +206,9 @@ class HermesAdapter:
         self._report_action_progress("Hermes 底盘地图已清空；项目地图从本次实时激光重新累积。")
 
     def _observe_camera_capture(self, capture: D435iCapture) -> None:
-        """单个相机线程按源时间去重，每个新包只交给连拍或普通视频其中一方。"""
-        if capture.timestamp_s <= self._last_capture_s:
-            return
-        self._last_capture_s = capture.timestamp_s
-        remote = isinstance(capture, RgbdPoseCapture)
-        # 远程包用本机接收时刻判断是否赶上连拍，不能把源端 Unix 秒与单调时钟比较。
-        # USB 包已有本机单调时间，读位姿时新登记的连拍不能接收此前采集的包。
-        received_s = time.monotonic() if remote else capture.timestamp_s
+        """相机线程逐帧交付，远程包沿用拍摄时的同步位姿。"""
         try:
-            pose = capture.pose if remote else self._client.get_pose()
+            pose = capture.pose if isinstance(capture, RgbdPoseCapture) else self._client.get_pose()
             capture.rgb.setflags(write=False)
             capture.depth_m.setflags(write=False)
             sample = CameraSample(
@@ -266,16 +216,9 @@ class HermesAdapter:
                 pose=pose, timestamp_s=capture.timestamp_s,
                 extrinsics=self.config.camera_extrinsics_in_robot, map_frame_id="slamtec_map",
             )
-            with self._map_condition:
-                burst = self._camera_burst
-                if burst is not None and received_s >= burst.started_s and len(burst.samples) < burst.count:
-                    burst.samples.append(sample)
-                    if len(burst.samples) == burst.count:
-                        self._map_condition.notify_all()
-                    return
             self._on_rgbd_frame(sample)
         except BaseException as exc:
-            # 直接通知连拍等待者，不必等连续组帧线程下一次读取相机。
+            # 导航线程可能正等待视频结果，不能等到下次组帧才报告错误。
             with self._map_condition:
                 self._continuous_frame_error = exc
                 self._map_condition.notify_all()
@@ -412,8 +355,21 @@ class HermesAdapter:
         known_space_map: Optional[ObstacleMap] = None,
         reference_pose: Optional[Pose2D] = None,
     ) -> None:
-        """把机器人局部相对位姿转换为 Hermes 的全局规划与原地转向。"""
+        """只有导航线程在这里处理中断。取消或停稳确认出错时向上抛出。"""
         _validate_command(command)
+        try:
+            self._dispatch_pose(command, known_space_map, reference_pose)
+            self._motion.check_stop_requested()
+        except HermesStopRequested:
+            self.stop()
+        finally:
+            self._camera_after_s = time.monotonic()
+
+    def _dispatch_pose(
+        self, command: RelativePoseCommand,
+        known_space_map: Optional[ObstacleMap], reference_pose: Optional[Pose2D],
+    ) -> None:
+        """把机器人局部相对位姿转换为 Hermes 的全局规划与原地转向。"""
         dispatch_timings = []
         start_pose = self._read_motion_start(dispatch_timings)
         # 相对命令基于决策帧，不能再用运动后的朝向旋转一次，否则世界目标会漂移。
@@ -436,6 +392,7 @@ class HermesAdapter:
         )
 
         sent_action = False
+        self._motion.check_stop_requested()
         if translation > self.config.position_tolerance_m:
             # 首次下发前固定建墙用的只读占用图。启动前移没有选点图，也要等到首张激光图。
             departure_map = self._read_laser_snapshot().obstacle_map
@@ -448,6 +405,7 @@ class HermesAdapter:
                 remaining_m = math.dist(target_xy, (stopped_pose.x_m, stopped_pose.y_m))
                 if remaining_m > self.config.position_tolerance_m:
                     self._read_laser_snapshot()
+                    self._motion.check_stop_requested()
                     self._report_action_progress(
                         "平移停滞，原 Action 已终止，重发一次原目标 "
                         f"({target_xy[0]:.3f}, {target_xy[1]:.3f})，剩余 {remaining_m:.3f} m。"
@@ -459,6 +417,7 @@ class HermesAdapter:
             dispatch_timings = []
 
         # 平移后总要复核最终朝向，即使原相对指令不含转向。
+        self._motion.check_stop_requested()
         if sent_action or abs(command.yaw_rad) > self.config.yaw_tolerance_rad:
             current_pose = self._client.get_pose()
             yaw_error = abs(wrap_angle(target_yaw - current_pose.yaw_rad))
@@ -470,8 +429,10 @@ class HermesAdapter:
 
     def _read_motion_start(self, timings: TimingSpans) -> Pose2D:
         """首次下发与重发都要重新确认底盘可动，并以最新位姿判断剩余距离。"""
+        self._motion.check_stop_requested()
         with measure_stage(timings, "motion.ready_check"):
             self._require_motion_ready()
+        self._motion.check_stop_requested()
         with measure_stage(timings, "motion.start_pose"):
             return self._client.get_pose()
 
@@ -481,6 +442,7 @@ class HermesAdapter:
         if health.has_fatal or health.has_error:
             raise RuntimeError(f"Hermes 健康状态为 {health.level}，拒绝运动")
 
+        self._motion.check_stop_requested()
         state = self._client.get_slam_state()
         if state.mapping_enabled:
             return

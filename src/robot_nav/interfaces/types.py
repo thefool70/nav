@@ -272,7 +272,7 @@ class RelativePoseCommand:
 
 
 class SearchPhase(Enum):
-    """语义目标搜索的阶段。只保留异步视觉队列导航流程使用的阶段。"""
+    """语义目标搜索的阶段。"""
 
     SCANNING = "scanning"
     BACKTRACKING = "backtracking"
@@ -280,7 +280,6 @@ class SearchPhase(Enum):
     REVISITING_TARGET = "revisiting_target"
     LOCALIZING_OBJECT = "localizing_object"
     APPROACHING_OBJECT = "approaching_object"
-    CONFIRMING_SCENE = "confirming_scene"
     STOPPED = "stopped"
     COMPLETE = "complete"
     FAILED = "failed"
@@ -325,10 +324,9 @@ class SearchState:
     scan_observation_points: Tuple[Tuple[float, float], ...] = ()
     scan_local_point_count: int = 0  # 扣除可复用覆盖之前的可见边界点数
 
-    # 只有完成检测的扫描才算已检查。待处理视角临时防止重复拍摄。
+    # 完成视频判定的扫描才登记覆盖。持续输入的视频本身不算待处理线索。
     observed_views: Tuple[ObservationView, ...] = ()
-    pending_observation_views: Tuple[ObservationView, ...] = ()
-    pending_semantic_jobs: int = 0  # 含打包、在途、待领取结果和未消费线索
+    pending_semantic_jobs: int = 0  # 保留定位快照的待处理线索数
 
     # 跨帧维护区域编号与暂存顺序。因路径超限或受阻被屏蔽的区域保留到任务结束。
     frontier_regions: Tuple[FrontierRegion, ...] = ()
@@ -360,7 +358,6 @@ class NavigationStatus(Enum):
     NO_SOLUTION = "no_solution"
     NEEDS_SCAN_CAPTURE = "needs_scan_capture"
     NEEDS_OBJECT_LOCALIZATION = "needs_object_localization"
-    NEEDS_SCENE_CONFIRMATION = "needs_scene_confirmation"
     MISSING_DATA = "missing_data"
 
 
@@ -387,7 +384,6 @@ class ActionPurpose(Enum):
     EXPLORE = "explore.move"
     RESUME = "explore.resume"
     BACKTRACK = "backtrack.return"
-    SCENE_TURN = "scene.turn"
     APPROACH = "object.approach"
     FALLBACK = "object.fallback_return"
     FALLBACK_TURN = "object.fallback_turn"

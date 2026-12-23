@@ -416,7 +416,6 @@ def _state_summary(state: SearchState) -> Mapping[str, Any]:
         "backtrack_node_id": state.backtrack_node_id,
         "branch_node_ids": state.branch_node_ids,
         "pending_semantic_jobs": state.pending_semantic_jobs,
-        "pending_observation_view_count": len(state.pending_observation_views),
         "active_target_clue": asdict(state.active_target_clue) if state.active_target_clue else None,
         "object_approach": asdict(state.object_approach),
         "frontier_region_ids": tuple(region.region_id for region in state.frontier_regions),

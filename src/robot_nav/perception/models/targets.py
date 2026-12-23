@@ -16,7 +16,7 @@ SCENE_NAMES = {code: entry["zh"].split("/")[0] for code, entry in _SCENES.items(
 
 
 def resolve_goal(target: str, mode: SearchMode, object_class: Optional[str]) -> TargetSearchGoal:
-    """物体搜索只接纳指定类别。场景使用关联物体引导，到场后按允许的场景编号计票。"""
+    """物体搜索只接纳指定类别。场景用允许的场景编号判断成功，关联物体只引导探索。"""
     if mode is SearchMode.OBJECT:
         query = object_class or target
         code = _lookup(_OBJECTS, query)

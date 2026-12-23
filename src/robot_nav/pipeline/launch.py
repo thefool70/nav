@@ -59,7 +59,7 @@ def _assemble_and_run(args: argparse.Namespace, run_logger: NavigationRunLogger)
             on_action_progress=_action_progress_callback(run_logger),
             on_chassis_status=visualization.on_chassis_status,
             on_rgbd_frame=perception.observe_rgbd_frame,
-            on_sensor_frame=perception.observe_navigation_frame,
+            stop_requested=perception.target_detected,
         ) as chassis:
             # 仅真机执行启动前移；随后两种环境进入完全相同的导航循环。
             prepare_navigation(args, chassis)
@@ -96,7 +96,7 @@ def _build_visualization(args: argparse.Namespace) -> _VisualizationCallbacks:
     from robot_nav.recording.visualization import RerunVisualizer
 
     visualizer = RerunVisualizer(
-        args.target, scene_search=args.search_mode == SearchMode.SCENE.value,
+        args.target,
         recording_path=args.rerun_save, viewer=args.rerun_viewer,
     )
     return _VisualizationCallbacks(
@@ -114,7 +114,7 @@ def _build_perception(
     run_logger: NavigationRunLogger,
     goal: TargetSearchGoal,
 ) -> SemanticPerception:
-    """两种任务共用单个视觉进程。场景任务先按线索物体接近，停靠后再环视投票。"""
+    """两种任务共用单个视觉进程，关联物体只引导场景搜索。"""
     on_event = _perception_event_callback(visualization.on_semantic_event, run_logger)
     object_config = VisionConfig(
         python_executable=args.object_python, device=args.object_device, model_dir=args.vision_model_dir,
@@ -125,7 +125,7 @@ def _build_perception(
         on_event({"event": "scene_objects_selected", "scene": goal.target_text,
                   "scene_ids": goal.scene_ids, "object_classes": goal.object_classes})
         print(f"预设场景线索物体：{', '.join(goal.object_classes)}", flush=True)
-    return SemanticPerception(object_config=object_config, classes=goal.object_classes, on_event=on_event)
+    return SemanticPerception(object_config=object_config, goal=goal, on_event=on_event)
 
 
 def _perception_event_callback(on_event, run_logger: NavigationRunLogger):

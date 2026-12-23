@@ -14,7 +14,7 @@ from queue import Empty, Queue
 from typing import Tuple
 
 from robot_nav.interfaces.types import ScenePrediction, TargetObservation
-from robot_nav.perception.snapshots import BufferedScanImage
+from robot_nav.perception.snapshots import BufferedImage
 
 
 @dataclass(frozen=True)
@@ -34,7 +34,7 @@ class VisionClosed(RuntimeError):
 
 
 class VisionProcess:
-    """持有一个视觉模型进程，扫描和视频请求通过互斥锁串行执行。"""
+    """一个常驻进程服务视频检测线程，移动和扫描共享已完成的结果。"""
 
     def __init__(self, config: VisionConfig, classes: Tuple[str, ...]):
         root = Path("data/run_logs")
@@ -50,7 +50,6 @@ class VisionProcess:
         self._process = None
         self._requests = None
         self._messages = None
-        self._request_lock = threading.Lock()
         self._process_lock = threading.Lock()
         self._closed = threading.Event()
 
@@ -58,7 +57,7 @@ class VisionProcess:
         """在创建设备前校验并预热本次任务需要的模型。"""
         return self._request({"initialize": True})["selection"]
 
-    def infer(self, image: BufferedScanImage) -> Tuple[Tuple[TargetObservation, ...], ScenePrediction]:
+    def infer(self, image: BufferedImage) -> Tuple[Tuple[TargetObservation, ...], ScenePrediction]:
         """物体与场景始终共享一次主干推理。"""
         result = self._request(
             {"width_px": image.width_px, "height_px": image.height_px}, rgb_bytes=image.rgb_bytes,
@@ -70,7 +69,7 @@ class VisionProcess:
         self._stop()
 
     def _request(self, payload, *, rgb_bytes=None):
-        """串行请求模型；RGB 和结果走管道，磁盘仅保留模型错误日志。"""
+        """初始化后只有检测线程发请求，关闭进程仍可中断等待。"""
         started = time.monotonic()
         stage = "starting"
 
@@ -78,8 +77,6 @@ class VisionProcess:
             if payload.get("initialize"):
                 print(f"视觉模型初始化：{stage} ({elapsed:.1f}s)", flush=True)
 
-        if not self._request_lock.acquire(timeout=self._config.timeout_s):
-            raise TimeoutError("等待视觉模型上一帧超时")
         try:
             if self._closed.is_set():
                 raise VisionClosed("视觉模型进程已关闭")
@@ -122,8 +119,6 @@ class VisionProcess:
                 raise VisionClosed("视觉模型进程已关闭") from exc
             self._stop()
             raise RuntimeError(f"视觉模型 {stage} 失败：{exc}。日志 {self.log_path}") from exc
-        finally:
-            self._request_lock.release()
 
     def _ensure_started(self):
         with self._process_lock:

@@ -2,7 +2,7 @@
 
 from typing import Optional, Protocol, Tuple, runtime_checkable
 
-from robot_nav.interfaces.types import CameraSample, NavigationFrame, ObstacleMap, Pose2D, RelativePoseCommand
+from robot_nav.interfaces.types import NavigationFrame, ObstacleMap, Pose2D, RelativePoseCommand
 
 
 class RecoverableMotionError(RuntimeError):
@@ -37,19 +37,20 @@ class MotionBlockedError(RecoverableMotionError):
 
 
 class ChassisInterface(Protocol):
-    """底盘最小接口：读取导航帧、停稳连拍、发送相对位姿控制命令。
+    """底盘最小接口：读取导航帧、推进视频采集、发送相对位姿控制命令。
 
-    厂商原始协议、单位换算与坐标转换由具体实现负责，不在此猜测。当前调用
-    发送函数返回表示已到位或已明确失败；Hermes 到位后可保留旧 Action，
-    由下一个运动命令替换。无下一动作时调用 stop，退出时由 close 收尾。
+    厂商原始协议、单位换算与坐标转换由具体实现负责。两个发送接口均在
+    导航线程响应创建时传入的 stop_requested 事件。中断后正常返回表示
+    已停稳，调用方先检查事件再判断到位。Hermes 到位后可由下一动作替换
+    旧 Action，无下一动作时调用 stop，退出时由 close 收尾。
     """
 
     def read_frame(self) -> NavigationFrame:
         """读取一帧感知快照（深度、位姿、障碍图与可选图像）。"""
         ...
 
-    def read_camera_burst(self, count: int) -> Tuple[CameraSample, ...]:
-        """停稳后取 count 个采集时间严格递增的新帧，独立于普通视频和地图。"""
+    def advance_video(self) -> None:
+        """导航线程等待感知时调用。仿真补一帧视频，异步设备只检查采集故障。"""
         ...
 
     def send_relative_pose(self, command: RelativePoseCommand) -> None:
@@ -57,7 +58,7 @@ class ChassisInterface(Protocol):
         ...
 
     def stop(self) -> None:
-        """结束到位后可能残留的运动任务，并确认停止。"""
+        """结束残留任务并确认停止，确认失败必须报错。"""
         ...
 
 

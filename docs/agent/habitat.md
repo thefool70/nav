@@ -27,7 +27,7 @@
 
 ## 仿真能启动，正式搜索为何失败？
 
-- 两种模式都需要 [视觉推理环境](../hermes.md#视觉推理环境)。从 `run_start.configuration.vision_model_dir` 确认权重目录，每个方向独立渲染 5 帧，场景投票使用各方向的融合结果，详见[感知排错](perception.md)。
+- 两种模式都需要 [视觉推理环境](../hermes.md#视觉推理环境)。从 `run_start.configuration.vision_model_dir` 确认权重目录，读帧和动作步通过 `_publish_camera_sample` 发布同一次观测。等待同向窗口时由主线程调用 `advance_video` 原地渲染，详见[感知排错](perception.md)。
 - 从 `run_start.configuration.object_python` 核实推理解释器。`pipeline/cli.py::_default_object_python` 依次查同级 `robot-nav/bin/python`、`~/micromamba/envs/robot-nav/bin/python`，都不存在才用当前解释器。建议用 `--object-python` 指向 Python 3.11 推理环境，避免与 Habitat 的 Python 3.9 依赖混用。
 - `perception/models/vision_process.py::_start_process` 移除 `LD_PRELOAD`、`LD_LIBRARY_PATH`、`PYTHONHOME`，将 `PYTHONPATH` 指向源码目录。导入失败看 `data/run_logs/semantic-*/models/vision.log`。
 - 切回 Hermes 时，基础环境使用 Python 3.11，RealSense 二进制扩展须匹配解释器。`deployment/hermes/run.sh` 只准备 USB 和库路径。

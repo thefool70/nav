@@ -51,14 +51,14 @@ python -m robot_nav hermes --preflight-only
 确认现场允许清图和运动，且[视觉权重与环境](#视觉推理环境)已准备好后，在终端二选择**一条**命令。
 示例关闭启动前移，搜索期间仍会转向和移动。
 
-**找物体**时，机器人识别并靠近目标，停靠后结束。
+**找物体**时，最近 5 个已推理帧里同一实例命中 2 帧即可中断探索或回退。停稳后定位并接近，重复命中不会打断停靠。
 
 ```bash
 python -m robot_nav hermes --search-mode object --target "沙发" \
   --startup-forward-m 0 --max-cycles 100 --enable-motion
 ```
 
-**找场景**时，R3 靠连续命中的关联物体引导接近。停靠后每个方向连拍 5 帧，至少 3 帧一致才给该场景投一票。
+**找场景**时，最近 5 个已推理帧中同一目标场景命中 3 帧就请求停车，停稳后记录观察位置和朝向。关联物体只用于引导。
 下面的“洗手间”接受家用或公共两类。只找公共洗手间可指定 `--target R06`。
 
 ```bash
@@ -83,7 +83,7 @@ python -m robot_nav hermes --search-mode scene --target "洗手间" \
 | `--no-rerun` | 只保留 JSONL 等运行日志，不录制 RRD |
 
 在 **World** 看地图与路径，在 **Map details** 看前沿和选点，在 **Motion details** 看动作反馈。
-在 **Debug → Perception** 对比实时视频的单帧和融合结果，在 **Hot62 R3 detections** 查看检测框，在 **Localization box** 核对定位区域。场景任务还可在 **Scene vote** 查看各方向分类和投票结果。
+在 **Debug → Perception** 对比实时视频的单帧和融合结果，在 **Hot62 R3 detections** 查看检测框，在 **Localization box** 核对定位区域。场景任务在 **Perception** 顶部查看命中画面、位置和方向。
 底图中灰色为未知，白色为自由，黑色为障碍，浅棕为车身净空带，洋红为人工墙。
 正式搜索退出码 0 表示找到目标，3 表示保底停止且未完成，1 表示失败或达到决策周期上限。
 

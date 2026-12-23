@@ -39,7 +39,7 @@ from robot_nav.recording.visualization.panels import (
     render_status_image,
     status_lines,
 )
-from robot_nav.recording.visualization.perception_trace import PerceptionTrace, job_path, scene_text
+from robot_nav.recording.visualization.perception_trace import SCENE_FOUND_PATH, PerceptionTrace, job_path
 from robot_nav.recording.visualization.semantic_world import SemanticWorldNodes
 from robot_nav.recording.visualization.view_geometry import (
     dashed_line_segments,
@@ -93,7 +93,6 @@ class RerunVisualizer:
         self,
         target_text: str,
         *,
-        scene_search: bool,
         recording_path: Optional[Path] = None,
         viewer: str = "web",
     ) -> None:
@@ -168,7 +167,6 @@ class RerunVisualizer:
             rr,
             recordings=self._recordings,
             text_panels_as_images=self._panel_font is not None,
-            scene_search=scene_search,
         )
         # 0.22.1 的 flush 位于记录流对象上；等待时会释放 GIL。
         # 文件由 SDK 后台持续写入；SDK 的退出钩子负责刷新并关闭记录流。
@@ -247,25 +245,31 @@ class RerunVisualizer:
                 self._log_motion_plan_on_map(self._last_frame, *self._motion_plan)
 
     def log_semantic_queue_event(self, event: Mapping[str, Any]) -> None:
-        """按到达顺序记录视频摘要、检测任务、定位结果和停靠后各方向画面。"""
+        """按到达顺序记录视频摘要、检测任务、定位结果和场景发现画面。"""
         with self._log_lock:
             self._begin_sample()
             name = event["event"]
             if name == "vision_frame":
                 self._log_perception_overview(video_frame=event)
                 return
-            job_ids = self._trace.record_queue_event(event, self._sample_index)
-            self._world_nodes.record_queue_event(event)
-            if name in ("scene_view", "scene_vote"):
-                if name == "scene_view":
-                    self._log(
-                        f"model/scene/views/V{event['view_id']}",
-                        self._rr.Image(event["image"].rgb_array()),
-                        self._rr.AnyValues(scene=scene_text(event), capture_time_s=event["timestamp_s"]),
-                    )
-                self._log("model/scene/summary", self._rr.TextDocument(
-                    self._trace.record_scene_event(event), media_type="text/markdown",
-                ))
+            if name == "completed":
+                self._trace.record_completed(event, self._sample_index)
+                self._log_detection_job(event["job_id"])
+            elif name == "scene_found":
+                pose = event["pose"]
+                self._log(
+                    SCENE_FOUND_PATH,
+                    self._rr.Image(event["image"].rgb_array()),
+                    self._rr.AnyValues(
+                        target=event["target"], scene_label=event["scene_label"],
+                        scene_votes=event["scene_votes"], sample_count=event["sample_count"],
+                        frame_count=event["frame_count"], capture_time_s=event["timestamp_s"],
+                        window_start_s=event["window_start_s"], window_end_s=event["window_end_s"],
+                        map_frame_id=event["map_frame_id"], heading_world_rad=event["heading_world_rad"],
+                        robot_x_m=pose["x_m"], robot_y_m=pose["y_m"], robot_yaw_rad=pose["yaw_rad"],
+                    ),
+                )
+                self._trace.record_scene_found(event)
             elif name in ("object_localization_started", "object_localized"):
                 if name == "object_localized":
                     self._log_localization_box(event)
@@ -274,8 +278,7 @@ class RerunVisualizer:
                     if key not in ("observation_frame", "observation")
                 }
                 self._log_object_progress()
-            for job_id in job_ids:
-                self._log_detection_job(job_id)
+            self._world_nodes.record_event(event)
             self._log_perception_overview()
 
     def _log(self, entity_path: str, entity: Any, *extra: Any) -> None:
@@ -806,7 +809,6 @@ def _send_default_blueprint(
     *,
     recordings: Tuple[Any, ...],
     text_panels_as_images: bool,
-    scene_search: bool,
 ) -> None:
     """固定调试布局，避免 Rerun 为每个实体自动创建散乱视图。"""
     import rerun.blueprint as rrb
@@ -841,7 +843,6 @@ def _send_default_blueprint(
             name="Localization box",
         ),
         rrb.TextDocumentView(origin="/model/perception/summary", name="Perception"),
-        *([rrb.TextDocumentView(origin="/model/scene/summary", name="Scene vote")] if scene_search else []),
         rrb.Spatial2DView(origin="/camera/depth", name="Depth"),
         active_tab=0,
         name="Debug",

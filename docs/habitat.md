@@ -1,7 +1,7 @@
 # Habitat 仿真
 
 Habitat-Sim 提供室内场景、RGB-D 图像和可行走区域。仿真和真机共用[搜索算法](algorithm.md)。
-两种任务都用 Hot62 R3 同时检测物体和判断场景。找物体在停靠后结束，找场景还要环视并对各方向的分类结果投票。
+两种任务都用 Hot62 R3 同时检测物体和判断场景。找物体在停靠后结束，找场景在确认看到目标并停止后结束。
 
 ## 安装与场景
 
@@ -32,7 +32,7 @@ micromamba env update -n robot-nav-habitat -f deployment/habitat/environment.yml
 
 ### 搜索物体或场景
 
-另按[视觉推理环境](hermes.md#视觉推理环境)准备模型依赖和两份权重。停稳时同一位姿连续渲染 5 帧，静态画面可能相同。
+另按[视觉推理环境](hermes.md#视觉推理环境)准备模型依赖和两份权重。移动和扫描共用视频窗口。等待新结果时仿真逐帧渲染，静态画面可能相同。
 下面的示例使用同级的 `robot-nav` 环境运行推理，其他位置请修改 `--object-python`。
 `--object-device` 默认 `cuda`，由推理进程单独使用。仿真回退到 CPU 渲染不会自动改变推理设备。
 
@@ -49,7 +49,7 @@ deployment/habitat/run.sh python -m robot_nav habitat \
 ## 查看结果
 
 默认使用 Web 模式，在浏览器打开 [Rerun Web Viewer](http://127.0.0.1:9090/?url=ws://127.0.0.1:9877)。
-在 World 查看地图、前沿和轨迹，在 Hot62 R3 detections 查看检测结果。场景任务在 Scene vote 对照各方向分类和投票结果。
+在 World 查看地图、前沿和轨迹，在 Hot62 R3 detections 查看检测结果。在 Debug → Perception 查看窗口结果和场景命中图。
 
 - `data/run_logs/habitat-*.jsonl` 保存决策和执行反馈，`rerun-*.rrd` 保存回放。可用 `--run-log`、`--rerun-save` 分别指定路径，RRD 需要新文件。
 - `--rerun --rerun-viewer record` 只录制，`--no-rerun` 关闭显示和 RRD，仍保存 JSONL。按 Ctrl+C 停止，等待程序收尾后用 Rerun 0.22.1 回放。

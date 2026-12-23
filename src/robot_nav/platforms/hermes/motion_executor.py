@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Tuple
@@ -22,7 +23,9 @@ from robot_nav.platforms.hermes.laser_map import LaserSnapshot
 from robot_nav.platforms.hermes.motion_blockage import (
     OBSTACLE_RADIUS_M, TranslationMonitor, front_obstacle_cells, persistent_obstacle_centers,
 )
-from robot_nav.platforms.hermes.rest_client import HermesActionError, HermesRestClient, resolve_action_name
+from robot_nav.platforms.hermes.rest_client import (
+    HermesActionError, HermesRestClient, HermesStopRequested, resolve_action_name,
+)
 from robot_nav.recording.timing import TimingSpans, measure_stage
 
 
@@ -66,6 +69,7 @@ class HermesMotionExecutor:
         add_wall: Callable[[Pose2D, Pose2D, ObstacleMap, ObstacleMap], Optional[int]],
         report_progress: Callable[[str], None],
         on_motion_plan: Optional[MotionPlanCallback],
+        stop_requested: Optional[threading.Event] = None,
     ) -> None:
         self.config = config
         self._client = client
@@ -75,6 +79,9 @@ class HermesMotionExecutor:
         self._add_wall = add_wall
         self._report_action_progress = report_progress
         self._on_motion_plan = on_motion_plan
+        self._stop_requested = stop_requested
+        # 启动时和每次下发后都未核验停稳。任务终态不能替代实测，确认后无需重复等待。
+        self._needs_stop_check = True
         # POST 未返回 ID 也可能已被受理，保留待取消标志直到终态或取消确认。
         self.action_pending = False
         self._active_action_id: Optional[int] = None
@@ -103,6 +110,21 @@ class HermesMotionExecutor:
         self._execute_monitored_action(
             self._rotate_to_action, {"angle": target_yaw}, dispatch_timings=dispatch_timings,
         )
+
+    def check_stop_requested(self) -> None:
+        """仅导航线程调用。统一退出当前整条命令，跳过重发和末尾转向。"""
+        if self._stop_requested is not None and self._stop_requested.is_set():
+            raise HermesStopRequested
+
+    def stop(self) -> bool:
+        """中断时确认任务终态与实际停稳。返回是否执行了取消或停稳检查。"""
+        pending = self.action_pending
+        self.cancel_active_action()
+        if self._needs_stop_check and self._stop_requested is not None and self._stop_requested.is_set():
+            self._wait_for_stopped_pose()
+            self._report_action_progress("Hermes 已响应停止请求，确认底盘停稳。")
+            return True
+        return pending
 
     def cancel_active_action(self) -> None:
         """取消未交接的 Action，取得 ID 时还要等到终态。"""
@@ -133,7 +155,10 @@ class HermesMotionExecutor:
         target_world_xy = move.target_world_xy if move is not None else None
         target_yaw = float(options["angle"]) if move is None else None
         action_id = None
+        # 创建前先检查，上一条提前交接的 Action ID 要保留到取消确认完毕。
+        self.check_stop_requested()
         self.action_pending = True
+        self._needs_stop_check = True
         try:
             previous_action_id = self._active_action_id
             # POST 失败时无法确定新任务是否被受理，异常路径必须取消 :current。
@@ -141,9 +166,11 @@ class HermesMotionExecutor:
             with measure_stage(dispatch_timings, "motion.create_action"):
                 action_id = self._client.create_action(action_name, options)
             self._active_action_id = action_id
+            self.check_stop_requested()
             started_s = time.monotonic()
             with measure_stage(dispatch_timings, "motion.monitor_pose"):
                 started_pose = self._client.get_pose()
+            self.check_stop_requested()
             monitor_state = _ActionMonitorState(
                 started_s=started_s, last_sample_s=float("-inf"),
                 last_motion_s=started_s, last_motion_pose=started_pose,
@@ -172,6 +199,7 @@ class HermesMotionExecutor:
                     timeout_s=self.config.action_timeout_s,
                     poll_interval_s=self.config.action_poll_interval_s,
                     on_poll=monitor_action,
+                    stop_requested=self._stop_requested,
                 )
             except _ActionArrivedError as arrived:
                 # Hermes 创建新 Action 会替换旧任务；保留 ID，供替换或停止时收尾。
@@ -185,9 +213,14 @@ class HermesMotionExecutor:
                 self._report_motion_plan(None, ())
 
             # 提前交接时固件仍可处于 working，复核失败也要先取消并确认终态。
+            self.check_stop_requested()
             completion_detail = ""
             if target_world_xy is not None:
                 completion_detail = self._check_translation_result(started_pose, target_world_xy)
+            self.check_stop_requested()
+        except HermesStopRequested:
+            # 适配器在命令边界调用 stop，确认前不会返回导航循环。
+            raise
         except BaseException as exc:
             detail = str(exc) or type(exc).__name__
             try:
@@ -197,6 +230,8 @@ class HermesMotionExecutor:
                 self._report_action_progress(f"Hermes Action #{action_id} {action_label} 失败：{detail}")
                 raise RuntimeError(detail) from abort_error
 
+            if isinstance(exc, (_ActionStalledError, HermesActionError, RecoverableMotionError)):
+                self.check_stop_requested()
             if move is not None and isinstance(exc, _ActionStalledError):
                 self._report_action_progress(f"{detail}，已取消并确认终态，等待底盘停稳。")
                 self._commit_wall(move)
@@ -243,10 +278,13 @@ class HermesMotionExecutor:
     ) -> None:
         """每次轮询都检查路径、到位与停滞，进度间隔只限制日志输出。"""
         self._check_frame_error()
+        self.check_stop_requested()
         pose = self._client.get_pose()
+        self.check_stop_requested()
         now = time.monotonic()
         target_world_xy = move.target_world_xy if move is not None else None
         measurement = self._check_known_space_path(action_id, move, pose) if move is not None else None
+        self.check_stop_requested()
         moved_m = math.hypot(
             pose.x_m - state.last_motion_pose.x_m,
             pose.y_m - state.last_motion_pose.y_m,
@@ -368,9 +406,10 @@ class HermesMotionExecutor:
             self._check_frame_error()
             pose = self._client.get_pose()
             if time.monotonic() <= deadline and self._pose_is_stable(previous, pose):
+                self._needs_stop_check = False
                 return pose
             previous = pose
-        raise RuntimeError("Hermes 平移已取消，但无法确认底盘停稳，停止运行")
+        raise RuntimeError("Hermes 任务已结束，但无法确认底盘停稳，停止运行")
 
     def _check_known_space_path(
         self,
@@ -381,6 +420,7 @@ class HermesMotionExecutor:
         """每次轮询独立计算当前位置及剩余路径的未知长度，超过配置上限才取消。"""
         # 检查所需路径读取失败属于系统错误，不能降级为仅隐藏可视化。
         remaining_path = self._client.get_remaining_path()
+        self.check_stop_requested()
         if not remaining_path:
             self._report_motion_plan(move.target_world_xy, ())
             # 规划尚未发布路径时继续等待，不能据此判定目标不可达。
@@ -419,11 +459,13 @@ class HermesMotionExecutor:
         """确认终态后，超限路线直接封入口。停滞分支只为持续存在的障碍建墙。"""
         if move.unknown_entry is not None:
             stopped_pose = self._client.get_pose()
+            self.check_stop_requested()
             wall_at = move.unknown_entry
             laser = self._read_laser(None)
             reason = "路径未知长度超限"
         else:
             stopped_pose = self._wait_for_stopped_pose()
+            self.check_stop_requested()
             obstacle, laser = self._confirm_obstacle(stopped_pose)
             wall_at = move.wall_at_obstacle(obstacle, stopped_pose)
             if wall_at is None:
@@ -431,6 +473,7 @@ class HermesMotionExecutor:
                 self._report_action_progress(reason)
                 raise MotionStalledError(reason)
             reason = f"平移停滞且车头前方障碍持续至少 {OBSTACLE_CONFIRMATION_S:g} 秒"
+        self.check_stop_requested()
         count = self._add_wall(wall_at, stopped_pose, laser.obstacle_map, move.departure_map)
         if count is None:
             self._report_action_progress(f"{reason}，Action 已终止，保留车身净空后墙中心在图外，跳过建墙。")
@@ -445,6 +488,7 @@ class HermesMotionExecutor:
     def _confirm_obstacle(self, stopped_pose: Pose2D) -> Tuple[WorldPoint, LaserSnapshot]:
         """从停稳后首帧起算，要求每帧在同一固定小范围内有真实命中。"""
         laser = self._read_laser(time.monotonic())
+        self.check_stop_requested()
         start_s = laser.received_s
         first_sequence = laser.sequence
         candidates = front_obstacle_cells(stopped_pose, laser)
@@ -465,7 +509,9 @@ class HermesMotionExecutor:
                 return nearest, laser
 
             previous = laser
+            self.check_stop_requested()
             laser = self._read_laser(previous.received_s)
+            self.check_stop_requested()
             if (laser.sequence != previous.sequence + 1
                     or laser.received_s - previous.received_s > MAX_CONFIRMATION_GAP_S):
                 reason = (
