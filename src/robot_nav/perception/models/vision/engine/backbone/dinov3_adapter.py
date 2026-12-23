@@ -65,7 +65,7 @@ class SpatialPriorModulev2(nn.Module):
 
 
 class DINOv3STAs(nn.Module):
-    """DINOv3 and spatial-prior adapter shared by both model architectures."""
+    """DINOv3 and spatial-prior adapter for the shared R3 backbone."""
     def __init__(self):
         super().__init__()
         self.dinov3 = DinoVisionTransformer()

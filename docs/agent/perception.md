@@ -16,7 +16,8 @@ JSONL 只保留结构化检测结果，原图、检测框和环视记录见 [Rer
 
 - 推理解释器看 `object_python`。`pipeline/cli.py::_default_object_python` 先找当前环境同级和 `~/micromamba/envs/` 下的 `robot-nav`，再用当前解释器。推理环境核对 Python 3.11、PyTorch 2.5.1、torchvision 0.20.1、NumPy 和 Pillow。`object_device` 与仿真渲染设备独立。
 - `--vision-model-dir` 默认为 `data/models/`。`hot62_r3_at200_best_ema_23.pth` 来自七卡机 `runs/hot62_r3/at200/checkpoints/best.pth`，加载 `ema.module`，训练日志从 0 计数，epoch 22 对应第 23 轮。
-- 只有场景任务启动时额外加载 `hot60/` 下的[原配权重](../hermes.md#视觉推理环境)。`SceneClassifier` 保留旧主干和编码器，旧检测解码器不参与推理。场景头需要原模型的 1056 维特征，不能直接使用 R3 的同维输出。所有用到的权重在创建设备前校验 SHA-256 并预热。
+- 场景任务额外加载 `hot62_r3_at200_scene14.pth`，对应七卡机 `runs/hot62_r3_scene14/`。启动前检查文件 SHA-256 和包内 `detector_sha256`，再加载 `head` 与 `calibration`。更换检测权重后需重新提取特征、训练场景头并校准。
+- `vision/engine/deim/deim.py::DEIM.forward` 返回检测结果和当帧特征。场景头按顺序拼接归一化前的 CLS、主干后两层与编码器末层的空间均值，共 1056 维。物体任务不读取场景权重，视频和扫描不运行场景头。
 - `perception/models/vision_process.py` 管理子进程和请求互斥。子进程重设 `PYTHONPATH` 并移除 `LD_PRELOAD`、`LD_LIBRARY_PATH`、`PYTHONHOME`。扫描、视频和环视共用一个进程。卡住时查 `vision_worker.py` 每 20 s 写入的栈，`object_timeout_s` 默认 120 s，涵盖等待请求锁、传图和推理。
 - `perception/models/vision/model.py` 对 RGB 拉伸到 640×640，普通帧只做检测。环视帧同时请求检测和场景分类。类别下标 0–61 对应 H01–H62，定位用原图归一化 `xyxy` 框。查 `_target_boxes` 的同类 NMS（0.65）、H49/H50 与 H21/H35 定向 NMS（0.75）、任务类别和 `--detection-confidence`（默认 0.40）。非镜子物体框面积至少 95% 落在置信度 ≥ 0.75 的镜子框内时跳过。
 - `SceneHead` 用温度校准后的最高类别概率作为 `scene_confidence`。视野不足、范围外或类别模糊都可能返回 U00，即使分数很高也按未知处理。

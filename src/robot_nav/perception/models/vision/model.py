@@ -1,4 +1,4 @@
-"""Hot62 R3 检测物体。场景任务在环视时另用 Hot60 v1.1 的原配特征分类。"""
+"""Hot62 R3 一次提取图像特征，检测物体并按需判断场景。"""
 
 from __future__ import annotations
 
@@ -19,9 +19,7 @@ from .engine.deim.hybrid_encoder import HybridEncoder
 
 
 DETECTOR = ("hot62_r3_at200_best_ema_23.pth", "368907982aebef461fba820c1b513b389860b4880c2b5a290ebf90bc9fbee23b")
-# 场景头在这个特定的主干上训练。即使 R3 的特征形状相同，也不能混用。
-SCENE_FEATURES = ("hot60_v1p1_best_ema_24.pth", "40260f886cafac689a639e8962fe9091897c1bac1108d701ba06a090d63d6d62")
-SCENE_HEAD = ("scene_head_v1p1_A_visual20261214.pth", "3bdedafba0ff8d7de5dfd9d088667a2c1325a8c1333796652086d0e30043f204")
+SCENE_HEAD = ("hot62_r3_at200_scene14.pth", "5dd86a4b204fa232bc583233e7215529ec8e6ead666bb0730bf3b2aaf86a01b4")
 SIZE = 640
 
 
@@ -31,11 +29,11 @@ class VisionModel:
         self.classes = frozenset(classes)
         self.confidence = confidence
         on_stage("loading_detector")
-        self.detector = _load_detector(model_dir, DETECTOR, len(OBJECT_NAMES)).to(self.device)
+        self.detector = _load_detector(model_dir).to(self.device)
         self.scene = None
         if enable_scene:
-            on_stage("loading_scene_classifier")
-            self.scene = SceneClassifier(model_dir / "hot60").to(self.device)
+            on_stage("loading_scene_head")
+            self.scene = SceneHead(_weights(model_dir, SCENE_HEAD)).to(self.device)
         # 在创建设备之前验证本次任务的所有推理路径。
         on_stage("warming_up")
         self.infer(Image.new("RGB", (SIZE, SIZE)), classify_scene=enable_scene)
@@ -52,12 +50,12 @@ class VisionModel:
         tensor = transforms.normalize(tensor, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
         batch = tensor.unsqueeze(0).to(self.device)
         with torch.autocast("cuda", dtype=torch.float16, enabled=self.device.type == "cuda"):
-            output = self.detector(batch)
+            output, features = self.detector(batch)
         result = {"observations": _target_boxes(output, self.classes, self.confidence)}
         if classify_scene:
             if self.scene is None:
                 raise RuntimeError("物体任务未加载场景分类器")
-            result["scene"] = self.scene(batch)
+            result["scene"] = self.scene(*features)
         return result
 
 
@@ -74,8 +72,8 @@ def _weights(folder, spec):
         return torch.load(stream, map_location="cpu", weights_only=True)
 
 
-def _load_detector(folder, spec, num_classes: int) -> DEIM:
-    """两版 DEIMv2 共用网络结构，按各自的类别数严格加载整份 EMA。"""
+def _load_detector(folder: Path) -> DEIM:
+    """按 Hot62 R3 的训练配置加载第 23 轮 EMA。"""
     channels = [224, 224, 224]
     size = [SIZE, SIZE]
     model = DEIM(
@@ -85,57 +83,44 @@ def _load_detector(folder, spec, num_classes: int) -> DEIM:
             fuse_op="sum", eval_spatial_size=size,
         ),
         decoder=DEIMTransformer(
-            num_classes=num_classes, feat_channels=channels, hidden_dim=224, dim_feedforward=1792,
+            num_classes=len(OBJECT_NAMES), feat_channels=channels, hidden_dim=224, dim_feedforward=1792,
             num_layers=4, num_points=[3, 6, 3], activation="silu", mlp_act="silu",
             eval_spatial_size=size,
         ),
     )
-    model.load_state_dict(_weights(folder, spec)["ema"]["module"], strict=True)
+    model.load_state_dict(_weights(folder, DETECTOR)["ema"]["module"], strict=True)
     return model.deploy().requires_grad_(False)
 
 
-class SceneClassifier(nn.Module):
-    """只保留原场景头依赖的特征层，旧检测解码器不进显存。"""
-
-    def __init__(self, folder: Path):
-        super().__init__()
-        source = _load_detector(folder, SCENE_FEATURES, 60)
-        self.backbone = source.backbone
-        self.encoder = source.encoder
-        self.head = SceneHead()
-        self.head.load_state_dict(_weights(folder, SCENE_HEAD), strict=True)
-        self.eval().requires_grad_(False)
-
-    def forward(self, batch):
-        with torch.autocast("cuda", dtype=torch.float16, enabled=batch.is_cuda):
-            pyramid, cls = self.backbone(batch)
-            encoded = self.encoder(pyramid)
-        return self.head(cls, pyramid[-2], pyramid[-1], encoded[-1])
-
-
 class SceneHead(nn.Module):
-    """A_visual20261214。前 14 项为场景，末 3 项判断视野、适用范围和混合场景。"""
+    """前 14 项为场景，末 3 项判断视野、适用范围和混合场景。"""
 
-    def __init__(self):
+    def __init__(self, checkpoint):
         super().__init__()
+        if checkpoint["detector_sha256"] != DETECTOR[1]:
+            raise ValueError("场景头与 R3 检测权重不匹配")
+        self.calibration = checkpoint["calibration"]
         self.v = nn.Sequential(
             nn.LayerNorm(1056), nn.Linear(1056, 192), nn.GELU(), nn.LayerNorm(192), nn.Dropout(0.2),
         )
         self.out = nn.Linear(192, 17)
+        self.load_state_dict(checkpoint["head"], strict=True)
+        self.eval().requires_grad_(False)
 
     def forward(self, cls, middle, coarse, encoded):
         # 对应训练时的 384 维原始 CLS 和三组 224 维全局均值。
         pooled = [feature.float().mean((2, 3)) for feature in (middle, coarse, encoded)]
         logits = self.out(self.v(torch.cat([cls.float(), *pooled], dim=1)))[0]
         if not torch.isfinite(logits).all():
-            raise ValueError("Hot60 场景头输出非有限值")
-        # scene_calibration.json 的温度和拒识规则。U00 仅代表当前图像无法判别。
-        scores = (logits[:14] / 0.7255159468991887).softmax(dim=0)
+            raise ValueError("R3 场景头输出非有限值")
+        # 阈值和温度来自同一份场景头权重。拒识统一返回 U00，不占用场景类别。
+        cal = self.calibration
+        scores = (logits[:14] / cal["T"]).softmax(dim=0)
         view, scope, mixed = logits[14:].sigmoid().tolist()
         values, indices = scores.topk(2)
         best, second = values.tolist()
-        ambiguous = (mixed >= 0.15 or best < 0.35) and best - second < 0.12
-        unknown = view < 0.45 or scope < 0.55 or ambiguous
+        ambiguous = (mixed >= cal["mixed"] or best < cal["top"]) and best - second < cal["margin"]
+        unknown = view < cal["view"] or scope < cal["scope"] or ambiguous
         label = "U00" if unknown else f"R{int(indices[0]) + 1:02d}"
         return {"label": label, "confidence": best}
 

@@ -58,7 +58,7 @@ python -m robot_nav hermes --search-mode object --target "沙发" \
   --startup-forward-m 0 --max-cycles 100 --enable-motion
 ```
 
-**找场景**时，R3 先检测关联物体。停靠后，每张环视画面由原场景分类器判断场景，R3 提供同帧物体框。
+**找场景**时，R3 先检测关联物体。停靠后，R3 在每张环视画面上同时给出物体框和场景判断。
 下面的“洗手间”接受家用或公共两类。只找公共洗手间可指定 `--target R06`。
 
 ```bash
@@ -136,14 +136,13 @@ python -m pip install torch==2.5.1 torchvision==0.20.1 'numpy>=1.24,<2' Pillow
 data/models/hot62_r3_at200_best_ema_23.pth
 ```
 
-场景任务还需要 Hot60 v1.1 交接包 `01_模型权重/` 中的两份文件，用于提取原配特征和分类。
+场景任务还需要同目录下的 R3 场景头，文件内含配套的校准参数。物体任务只加载检测权重。
 
 ```text
-data/models/hot60/hot60_v1p1_best_ema_24.pth
-data/models/hot60/scene_head_v1p1_A_visual20261214.pth
+data/models/hot62_r3_at200_scene14.pth
 ```
 
-权重放在其他位置时用 `--vision-model-dir` 指定替代 `data/models/` 的根目录，保留 `hot60/` 子目录结构。启动时按任务校验 SHA-256 并预热模型，失败会在创建设备前退出。
+权重放在其他位置时用 `--vision-model-dir` 指定权重所在目录。启动时按任务校验 SHA-256 并预热模型，失败会在创建设备前退出。
 `--object-device` 默认 `cuda`。物体检测门槛 `--detection-confidence` 默认 0.40，视频取最新帧，`--detection-frequency-hz` 默认上限 10 Hz。
 
 ### 相机安装外参
