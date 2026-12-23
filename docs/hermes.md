@@ -58,7 +58,7 @@ python -m robot_nav hermes --search-mode object --target "沙发" \
   --startup-forward-m 0 --max-cycles 100 --enable-motion
 ```
 
-**找场景**时，R3 先检测关联物体。停靠后，R3 在每张环视画面上同时给出物体框和场景判断。
+**找场景**时，R3 靠连续命中的关联物体引导接近。停靠后每个方向连拍 5 帧，至少 3 帧一致才给该场景投一票。
 下面的“洗手间”接受家用或公共两类。只找公共洗手间可指定 `--target R06`。
 
 ```bash
@@ -83,7 +83,7 @@ python -m robot_nav hermes --search-mode scene --target "洗手间" \
 | `--no-rerun` | 只保留 JSONL 等运行日志，不录制 RRD |
 
 在 **World** 看地图与路径，在 **Map details** 看前沿和选点，在 **Motion details** 看动作反馈。
-在 **Hot62 R3 detections** 查看检测框，在 **Localization box** 核对定位区域。场景任务还可在 **Scene vote** 查看各方向分类和投票结果。
+在 **Debug → Perception** 对比实时视频的单帧和融合结果，在 **Hot62 R3 detections** 查看检测框，在 **Localization box** 核对定位区域。场景任务还可在 **Scene vote** 查看各方向分类和投票结果。
 底图中灰色为未知，白色为自由，黑色为障碍，浅棕为车身净空带，洋红为人工墙。
 正式搜索退出码 0 表示找到目标，3 表示保底停止且未完成，1 表示失败或达到决策周期上限。
 
@@ -136,13 +136,13 @@ python -m pip install torch==2.5.1 torchvision==0.20.1 'numpy>=1.24,<2' Pillow
 data/models/hot62_r3_at200_best_ema_23.pth
 ```
 
-场景任务还需要同目录下的 R3 场景头，文件内含配套的校准参数。物体任务只加载检测权重。
+两种任务都要加载同目录下的 R3 场景头，文件内含配套的校准参数。只读预检跳过模型加载。
 
 ```text
 data/models/hot62_r3_at200_scene14.pth
 ```
 
-权重放在其他位置时用 `--vision-model-dir` 指定权重所在目录。启动时按任务校验 SHA-256 并预热模型，失败会在创建设备前退出。
+权重放在其他位置时用 `--vision-model-dir` 指定权重所在目录。启动时校验两份权重的 SHA-256 并预热模型，失败会在创建设备前退出。
 `--object-device` 默认 `cuda`。物体检测门槛 `--detection-confidence` 默认 0.40，视频取最新帧，`--detection-frequency-hz` 默认上限 10 Hz。
 
 ### 相机安装外参

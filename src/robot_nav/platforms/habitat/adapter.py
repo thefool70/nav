@@ -19,6 +19,7 @@ from robot_nav.interfaces.geometry import WorldPoint, measure_unknown_path_lengt
 from robot_nav.interfaces.types import (
     CameraExtrinsics,
     CameraIntrinsics,
+    CameraSample,
     NavigationFrame,
     ObstacleMap,
     Pose2D,
@@ -29,6 +30,7 @@ from robot_nav.platforms.rgbd import depth_rows, rgb_rows
 
 MotionFrameCallback = Callable[[NavigationFrame], None]
 MotionPlanCallback = Callable[[Optional[WorldPoint], Tuple[WorldPoint, ...]], None]
+MAP_FRAME_ID = "habitat_world"
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,34 @@ class HabitatChassisAdapter:
         if self._on_sensor_frame is not None:
             self._on_sensor_frame(frame)
         return frame
+
+    def read_camera_burst(self, count: int) -> Tuple[CameraSample, ...]:
+        """停在同一位置独立渲染每帧，不推进动作、更新地图或重复发布视频。"""
+        self._require_open()
+        if type(count) is not int or count < 1:
+            raise ValueError("连拍帧数必须为正整数")
+        pose = self._pose_from_agent_state(self._agent.get_state())
+        intrinsics = self._camera_intrinsics()
+        extrinsics = CameraExtrinsics(height_m=self.config.sensor_height_m)
+        samples = []
+        for _ in range(count):
+            observations = self._sim.get_sensor_observations()
+            timestamp_s = time.monotonic()
+            if samples and timestamp_s <= samples[-1].timestamp_s:
+                raise RuntimeError("Habitat 连拍采集时间未递增")
+            # 渲染器可能复用传感器缓冲区，每次保留独立的 RGB 和深度。
+            rgb = observations["color_sensor"][:, :, :3].copy()
+            depth = observations["depth_sensor"]
+            if depth.ndim == 3:
+                depth = depth.squeeze(axis=2)
+            depth = depth.copy()
+            rgb.setflags(write=False)
+            depth.setflags(write=False)
+            samples.append(CameraSample(
+                rgb=rgb, depth_m=depth, intrinsics=intrinsics, pose=pose,
+                timestamp_s=timestamp_s, extrinsics=extrinsics, map_frame_id=MAP_FRAME_ID,
+            ))
+        return tuple(samples)
 
     def send_relative_pose(self, command: RelativePoseCommand) -> None:
         """沿 navmesh 逐步移动到相对目标，再转到命令指定朝向。"""
@@ -350,7 +380,7 @@ class HabitatChassisAdapter:
             occupancy=occupancy,
             resolution_m=self.config.map_resolution_m,
             origin=self._map_origin,
-            frame_id="habitat_world",
+            frame_id=MAP_FRAME_ID,
         )
 
     def _send_relative_pose(

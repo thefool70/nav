@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Optional, Protocol, Tuple
 
 from robot_nav.interfaces.geometry import (
@@ -13,6 +13,7 @@ from robot_nav.interfaces.geometry import (
 )
 from robot_nav.interfaces.types import (
     CameraExtrinsics,
+    CameraSample,
     NavigationFrame,
     ObstacleMap,
     Pose2D,
@@ -37,6 +38,15 @@ from robot_nav.recording.timing import TimingSpans, measure_stage
 
 MotionFrameCallback = Callable[[NavigationFrame], None]
 ActionProgressCallback = Callable[[str], None]
+
+
+@dataclass
+class _CameraBurst:
+    """导航线程临时登记一次连拍，相机线程只向当前请求交付新包。"""
+
+    count: int
+    started_s: float = field(default_factory=time.monotonic)
+    samples: list[CameraSample] = field(default_factory=list)
 
 
 class RgbdCamera(Protocol):
@@ -71,7 +81,10 @@ class HermesAdapter:
         self._on_chassis_status = on_chassis_status
         self._on_rgbd_frame = on_rgbd_frame
         self._frame_build_lock = threading.Lock()
+        # 地图与连拍共用采集状态通知，任一后台错误或关闭都唤醒等待方。
         self._map_condition = threading.Condition()
+        self._camera_burst: Optional[_CameraBurst] = None
+        self._last_capture_s = -math.inf
         # 地图线程发布实时激光历史图；相机与激光独立更新，不宣称同时采集。
         self._latest_laser: Optional[LaserSnapshot] = None
         self._camera_slopes: Optional[Tuple[float, float]] = None
@@ -121,6 +134,33 @@ class HermesAdapter:
         """合并激光地图快照和相机帧，远程 RGB-D 使用同包的同步位姿。"""
         self._raise_continuous_frame_error()
         return self._capture_frame()
+
+    def read_camera_burst(self, count: int) -> Tuple[CameraSample, ...]:
+        """停稳后从相机回调收集一组新包，不读地图，不把同一包再交给视频检测。"""
+        if type(count) is not int or count < 1:
+            raise ValueError("连拍帧数必须为正整数")
+        if self.config.camera is None or self._on_rgbd_frame is None:
+            raise RuntimeError("停稳连拍需要启用导航相机采集")
+        # USB 直连还需读取位姿。整组共用一个等待上限，重复包不会续期。
+        timeout_s = self.config.camera.wait_timeout_s + self.config.request_timeout_s
+        with self._map_condition:
+            if self._camera_burst is not None:
+                raise RuntimeError("已有相机连拍请求正在等待")
+            burst = _CameraBurst(count)
+            try:
+                self._camera_burst = burst
+                ready = self._map_condition.wait_for(lambda: (
+                    len(burst.samples) == count or self._continuous_frame_error is not None
+                    or self._continuous_frame_stop.is_set()
+                ), timeout=timeout_s)
+                self._raise_continuous_frame_error()
+                if self._continuous_frame_stop.is_set():
+                    raise RuntimeError("Hermes 数据采集已关闭")
+                if not ready:
+                    raise RuntimeError(f"等待停稳连拍超时，只收到 {len(burst.samples)}/{count} 个新帧")
+                return tuple(burst.samples)
+            finally:
+                self._camera_burst = None
 
     def stop(self) -> None:
         """没有下一动作或需要原地处理时，取消残留 Action 并确认终态。"""
@@ -208,12 +248,38 @@ class HermesAdapter:
         self._client.clear_maps_and_start_mapping()
         self._report_action_progress("Hermes 底盘地图已清空；项目地图从本次实时激光重新累积。")
 
-    def _observe_camera_capture(self, capture) -> None:
-        """逐个 RGB-D 包交给感知；远程包使用拍摄时同步位姿，不重读当前底盘位姿。"""
-        pose = capture.pose if isinstance(capture, RgbdPoseCapture) else self._client.get_pose()
-        self._on_rgbd_frame(rgb=capture.rgb, depth_m=capture.depth_m, intrinsics=capture.camera_intrinsics,
-            pose=pose, timestamp_s=capture.timestamp_s, extrinsics=self.config.camera_extrinsics_in_robot,
-            map_frame_id="slamtec_map")
+    def _observe_camera_capture(self, capture: D435iCapture) -> None:
+        """单个相机线程按源时间去重，每个新包只交给连拍或普通视频其中一方。"""
+        if capture.timestamp_s <= self._last_capture_s:
+            return
+        self._last_capture_s = capture.timestamp_s
+        remote = isinstance(capture, RgbdPoseCapture)
+        # 远程包用本机接收时刻判断是否赶上连拍，不能把源端 Unix 秒与单调时钟比较。
+        # USB 包已有本机单调时间，读位姿时新登记的连拍不能接收此前采集的包。
+        received_s = time.monotonic() if remote else capture.timestamp_s
+        try:
+            pose = capture.pose if remote else self._client.get_pose()
+            capture.rgb.setflags(write=False)
+            capture.depth_m.setflags(write=False)
+            sample = CameraSample(
+                rgb=capture.rgb, depth_m=capture.depth_m, intrinsics=capture.camera_intrinsics,
+                pose=pose, timestamp_s=capture.timestamp_s,
+                extrinsics=self.config.camera_extrinsics_in_robot, map_frame_id="slamtec_map",
+            )
+            with self._map_condition:
+                burst = self._camera_burst
+                if burst is not None and received_s >= burst.started_s and len(burst.samples) < burst.count:
+                    burst.samples.append(sample)
+                    if len(burst.samples) == burst.count:
+                        self._map_condition.notify_all()
+                    return
+            self._on_rgbd_frame(sample)
+        except BaseException as exc:
+            # 直接通知连拍等待者，不必等连续组帧线程下一次读取相机。
+            with self._map_condition:
+                self._continuous_frame_error = exc
+                self._map_condition.notify_all()
+            raise
 
     def _capture_frame(self) -> NavigationFrame:
         """读取相机包和激光快照，在组帧锁内叠加本轮人工墙。"""
@@ -247,7 +313,7 @@ class HermesAdapter:
             timings[-1]["map_age_s"] = time.monotonic() - laser.received_s
             with measure_stage(timings, "frame.virtual_walls"):
                 obstacle_map = self._walls.apply(laser.obstacle_map)
-            timestamp_s = capture.timestamp_s if isinstance(capture, RgbdPoseCapture) else time.monotonic()
+            timestamp_s = capture.timestamp_s if capture is not None else time.monotonic()
         # 相机包和地图快照已固定；RGB-D 转换不改历史图，无需继续占用采集锁。
         with measure_stage(timings, "frame.build"):
             frame = _build_navigation_frame(

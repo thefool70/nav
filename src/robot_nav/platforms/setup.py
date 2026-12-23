@@ -62,10 +62,14 @@ def create_chassis(
         )
     if args.adapter != "hermes":
         raise ValueError(f"未知 Adapter：{args.adapter}")
+    camera = None
+    if not args.base_only:
+        camera = (D435iConfig(wait_timeout_s=args.camera_timeout_s) if args.camera_source == "remote"
+                  else D435iConfig(serial_number=args.camera_serial))
     config = HermesConfig(
         base_url=args.base_url,
         request_timeout_s=args.request_timeout_s,
-        camera=None if args.base_only else D435iConfig(serial_number=args.camera_serial),
+        camera=camera,
         camera_extrinsics_in_robot=_hermes_extrinsics_from_args(args),
         motion_frame_interval_s=args.motion_frame_interval_s,
         minimum_localization_quality=args.min_localization_quality,
@@ -119,11 +123,11 @@ def _camera_factory(args):
         return D435iCamera
     from robot_nav.platforms.hermes.remote.camera_client import RemoteD435iCamera
 
-    def remote_camera(_config, *, on_capture=None):
+    def remote_camera(config, *, on_capture=None):
         return RemoteD435iCamera(
             args.camera_endpoint,
             topic=args.camera_topic,
-            timeout_s=args.camera_timeout_s,
+            timeout_s=config.wait_timeout_s,
             on_capture=on_capture,
         )
 

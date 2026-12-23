@@ -178,6 +178,16 @@ def _first_obstacle_on_ray(grid, origin_world, heading_world):
     return None
 
 
+def association_position(bbox, depth, intrinsics, extrinsics, pose):
+    """用框内稀疏采样区分前后重叠的物体。正式定位仍用命中帧的完整深度。"""
+    if depth is None:
+        return None
+    rows, cols = _bbox_pixels(bbox, len(depth), len(depth[0]), 0.15)
+    pixels = product(rows[::math.ceil(len(rows) / 9)], cols[::math.ceil(len(cols) / 9)])
+    points = _depth_points(depth, pixels, intrinsics, extrinsics)
+    return _estimate_world_target(points, pose).target_world_xy if points else None
+
+
 def _bbox_depth_points(bbox, depth, intrinsics, camera_extrinsics_in_robot):
     """先取目标框内缩区域，无有效点时改用完整框；输出机器人平面上的米制点。"""
     height, width = len(depth), len(depth[0])

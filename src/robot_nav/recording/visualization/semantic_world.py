@@ -25,7 +25,7 @@ JOB_SPACING_M = 0.45
 
 
 class SemanticWorldNodes:
-    """每个 J 只有一张图。原图仅写一次，后续用缩略图和任务摘要刷新面板。"""
+    """每个 J 同时显示一张图。融合选出其它帧时替换预览，再用缩略图刷新面板。"""
 
     def __init__(self, rr, log, jobs):
         self._rr, self._log = rr, log
@@ -62,6 +62,10 @@ class SemanticWorldNodes:
             if self._localizing is None:
                 self._focus = job_id
         elif name == "completed" and job_id in self._nodes:
+            representative = event["representative"]
+            if representative["timestamp_s"] != self._nodes[job_id]["timestamp_s"]:
+                # 排队时只有首帧预览。融合后图像、位置和检测框必须来自同一帧。
+                self._register_job(event, representative)
             if self._nodes[job_id]["state"] in ("queued", "running"):
                 self._set_state(job_id, "target" if event["detection"]["found"] else "checked")
                 if self._localizing is None:
@@ -123,9 +127,10 @@ class SemanticWorldNodes:
         self._log("observations/index", self._rr.TextDocument(self._index_text(nodes), media_type="text/markdown"))
         self._dirty.clear()
 
-    def _register_job(self, event):
+    def _register_job(self, event, view=None):
         job_id, image = event["job_id"], event["image"]
-        view = event["views"][0]
+        if view is None:
+            view = event["views"][0]
         if self._map_id is not None and view["map_frame_id"] != self._map_id:
             return
         pose, heading = view["pose"], view["heading_world_rad"]
@@ -134,12 +139,12 @@ class SemanticWorldNodes:
         raw = self._rr.Image(rgb)
         self._log(path + "/rgb", [raw.buffer, raw.format])
         step = max(1, math.ceil(image.width_px / 336), math.ceil(image.height_px / 240))
-        self._nodes[job_id] = {
+        node = self._nodes.setdefault(job_id, {
             "job_id": job_id, "job": self._jobs[job_id], "source": event["source"], "path": path,
-            "map_id": view["map_frame_id"], "pose": pose, "heading": heading,
-            "timestamp_s": view["timestamp_s"], "thumbnail": rgb[::step, ::step].copy(),
             "state": "queued", "reason": "", "target_position": "", "target_source": "",
-        }
+        })
+        node.update(map_id=view["map_frame_id"], pose=pose, heading=heading,
+                    timestamp_s=view["timestamp_s"], thumbnail=rgb[::step, ::step].copy())
         if self._focus is None:
             self._focus = job_id
         self._dirty.add(job_id)

@@ -16,11 +16,18 @@ JSONL 只保留结构化检测结果，原图、检测框和环视记录见 [Rer
 
 - 推理解释器看 `object_python`。`pipeline/cli.py::_default_object_python` 先找当前环境同级和 `~/micromamba/envs/` 下的 `robot-nav`，再用当前解释器。推理环境核对 Python 3.11、PyTorch 2.5.1、torchvision 0.20.1、NumPy 和 Pillow。`object_device` 与仿真渲染设备独立。
 - `--vision-model-dir` 默认为 `data/models/`。`hot62_r3_at200_best_ema_23.pth` 来自七卡机 `runs/hot62_r3/at200/checkpoints/best.pth`，加载 `ema.module`，训练日志从 0 计数，epoch 22 对应第 23 轮。
-- 场景任务额外加载 `hot62_r3_at200_scene14.pth`，对应七卡机 `runs/hot62_r3_scene14/`。启动前检查文件 SHA-256 和包内 `detector_sha256`，再加载 `head` 与 `calibration`。更换检测权重后需重新提取特征、训练场景头并校准。
-- `vision/engine/deim/deim.py::DEIM.forward` 返回检测结果和当帧特征。场景头按顺序拼接归一化前的 CLS、主干后两层与编码器末层的空间均值，共 1056 维。物体任务不读取场景权重，视频和扫描不运行场景头。
+- 两种任务始终加载 `hot62_r3_at200_scene14.pth`，对应七卡机 `runs/hot62_r3_scene14/`。启动前检查文件 SHA-256 和包内 `detector_sha256`，再加载 `head` 与 `calibration`。更换检测权重后需重新提取特征、训练场景头并校准。
+- `vision/engine/deim/deim.py::DEIM.forward` 返回检测结果和当帧特征。场景头按顺序拼接归一化前的 CLS、主干后两层与编码器末层的空间均值，共 1056 维。视频、扫描和环视均调用一次 `VisionProcess.infer` 得到同图的物体和场景。
 - `perception/models/vision_process.py` 管理子进程和请求互斥。子进程重设 `PYTHONPATH` 并移除 `LD_PRELOAD`、`LD_LIBRARY_PATH`、`PYTHONHOME`。扫描、视频和环视共用一个进程。卡住时查 `vision_worker.py` 每 20 s 写入的栈，`object_timeout_s` 默认 120 s，涵盖等待请求锁、传图和推理。
-- `perception/models/vision/model.py` 对 RGB 拉伸到 640×640，普通帧只做检测。环视帧同时请求检测和场景分类。类别下标 0–61 对应 H01–H62，定位用原图归一化 `xyxy` 框。查 `_target_boxes` 的同类 NMS（0.65）、H49/H50 与 H21/H35 定向 NMS（0.75）、任务类别和 `--detection-confidence`（默认 0.40）。非镜子物体框面积至少 95% 落在置信度 ≥ 0.75 的镜子框内时跳过。
-- `SceneHead` 用温度校准后的最高类别概率作为 `scene_confidence`。视野不足、范围外或类别模糊都可能返回 U00，即使分数很高也按未知处理。
+- `perception/models/vision/model.py` 对 RGB 拉伸到 640×640，每帧共享主干。类别下标 0–61 对应 H01–H62，定位用原图归一化 `xyxy` 框。查 `_target_boxes` 的同类 NMS（0.65）、H49/H50 与 H21/H35 定向 NMS（0.75）、任务类别和 `--detection-confidence`（默认 0.40）。非镜子物体框面积至少 95% 落在置信度 ≥ 0.75 的镜子框内时跳过。
+- `SceneHead` 用温度校准后的最高类别概率作为 `raw_scene_confidence`。视野不足、范围外或类别模糊都可能返回 U00，即使分数很高也按未知处理。
+
+## 跨帧判断
+
+- `perception/temporal.py` 的 `VideoWindow` 保留最近 1 秒内至多 5 个不同采集时刻，未检出也占一帧。仅使用同地图、相距不超过 0.5 m、朝向差不超过 15° 的连续观测。暂停和恢复分别更换窗口，旧窗口的在途结果不能接纳为线索。
+- `_matched_indices` 对同类框按 IoU 降序一对一匹配。两帧都有深度时要求 IoU ≥ 0.3 且稀疏估计的世界位置相差 ≤ 0.5 m。缺深度时要求 IoU ≥ 0.5。至少另一帧匹配才保留，定位仍用所选帧完整 RGB-D。
+- 扫描和环视从 `read_camera_burst` 单独接收 5 个新包，严格按源时间递增，姿态相对决策帧不超过 0.1 m、5°。地图系或视角不符会中止。每个方向重新融合，优先使用已确认物体得分最高的实拍图，无命中则取末帧。
+- `vision_frame` 比较 `raw_detection` 和外层 `found`。视频只在当前帧仍命中时创建线索。检查 `completed.object_votes` 核对首选实例出现的帧数，用 `completed.representative` 判断连拍中哪一张交付定位，不要将首帧的位姿与其它帧的框拼接。
 
 ## 视频在刷新，扫描或线索没有前进
 
@@ -29,13 +36,13 @@ JSONL 只保留结构化检测结果，原图、检测框和环视记录见 [Rer
 | 症状 | 记录与解释 |
 | --- | --- |
 | 任务没有检测结果 | 从 `queued` 的 `source`、`views` 确认图像来源、位姿、时间和地图系。扫描有 `started`，视频先推理后入队，直接进入 `completed`。推理异常中止运行 |
-| 有结果但无可用线索 | `completed.detection` 记录模型首选。接收时 `begin_cycle` 按分数降序跳过已否决实例，每个地图系和拍摄时刻只交付一条线索。实际选中的框和 `clue_ids` 见 `semantic_received_jobs`。按 `ready_monotonic_s` 判断就绪时间，交付早于日志写入 |
-| 普通帧没有场景标签 | 视频和扫描调用 `detect`。仅环视调用 `scene_view` 并记录 `scene_label / scene_confidence` |
+| 有结果但无可用线索 | `completed.detection` 记录模型首选。接收时 `begin_cycle` 按分数降序跳过已否决实例，每个任务最多交付一条线索。实际选中的框和 `clue_ids` 见 `semantic_received_jobs`。按 `ready_monotonic_s` 判断就绪时间，交付早于日志写入 |
+| 场景结果为未知 | `vision_frame / completed / scene_view` 的 `raw_scene_label` 为单帧结果。`scene_votes` 为窗口中最高已知票数，不足 3 票时 `scene_label=U00`。只有环视方向投票影响最终确认 |
 | 视频跳帧 | `_detection_loop` 优先从 FIFO 取停稳扫描，视频只留最新帧。`--detection-frequency-hz` 默认 10 Hz。查 `vision_frame` 的 `received / replaced / backlog / queue_wait_s / duration_s` |
 | 视频命中却无新任务 | `_detect_video_frame` 按地图系、位置 0.5 m 和朝向 15° 取整分组，每组只接纳一次。检查暂停状态和 `vision_video_admission_skipped` |
-| 扫描覆盖或等待异常 | `submit_scan` 冻结视角，`_enqueue_snapshot` 移交待接收表。`begin_cycle` 只登记同地图已完成的扫描，含未命中图。视频不登记覆盖。`pending_counts` 计入正在打包、在途、待接收和未消费的线索 |
+| 扫描覆盖或等待异常 | 每个方向的 `submit_scan` 在 `_enqueue` 中登记一份待接收覆盖。`begin_cycle` 只登记同地图已完成的扫描，含未命中图。视频不登记覆盖。`pending_counts` 计入在途、待接收和未消费的线索 |
 | 普通检测暂停 | `pipeline/navigation_loop.py::_sync_perception_pause` 在排队线索、处理目标或终态时暂停扫描出队和结果接收。已发检测可完成，视频仍检测但不接纳新快照。只有 `fallback_clue` 时应恢复接收 |
-| 快照满额 | 普通和环视共用 256 帧、2 GiB 上限，按 RGB 字节和实际冻结的 float32 深度计数。视频最多 64 帧，另限 32 个准备中的扫描。满额跳过新视频，扫描或环视报错 |
+| 快照满额 | 普通和环视共用 256 帧、2 GiB 上限，按 RGB 字节和实际冻结的 float32 深度计数。每组排队扫描占 5 帧，交付时最多留 1 帧。视频最多 64 帧。满额跳过新视频，扫描或环视报错 |
 
 ## 历史定位偏移或没有停靠点
 
@@ -46,7 +53,7 @@ JSONL 只保留结构化检测结果，原图、检测框和环视记录见 [Rer
 
 ## 场景确认
 
-- `pipeline/navigation_loop.py::_confirm_scene_at_target` 先拍后转，转回初始朝向后停稳，整圈只计一次票。转向失败会放弃本轮。每张 `scene_view` 有 `view_id / heading_world_rad / scene_label / scene_confidence / objects`。
-- `perception/scene_confirmation.py::vote_scene` 使用本轮各方向的单帧标签，不按置信度加权。查 `scene_vote` 的 `counts`（已去掉 U00）、`valid_votes` 和 `target_votes`。所有目标标签合计至少两票且占有效票严格过半，才有 `confirmed=true`。
+- `pipeline/navigation_loop.py::_confirm_scene_at_target` 先拍后转，转回初始朝向后停稳，整圈只计一次票。转向失败会放弃本轮。每个方向的 `scene_view` 有 `view_id / heading_world_rad / scene_label / scene_votes / sample_count / objects`。
+- `perception/scene_confirmation.py::vote_scene` 使用本轮各方向的融合标签，不按置信度加权。查 `scene_vote` 的 `counts`（已去掉 U00）、`valid_votes` 和 `target_votes`。所有目标标签合计至少两票且占有效票严格过半，才有 `confirmed=true`。
 - 只有另一个单一场景也满足至少两票且严格过半时，`rejected=true` 才触发 `scene_objects_rejected`。按同地图系、同类别、世界距离 ≤ 0.5 m 排除环视中可定位实例对应的已有和后续线索。`unlocalized_objects` 无法跨图排除。
 - 全部未知、仅一票或平票都只放弃本条线索，继续搜索。推理进程异常会中止运行，不能记为 U00。

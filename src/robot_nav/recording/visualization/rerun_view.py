@@ -247,12 +247,15 @@ class RerunVisualizer:
                 self._log_motion_plan_on_map(self._last_frame, *self._motion_plan)
 
     def log_semantic_queue_event(self, event: Mapping[str, Any]) -> None:
-        """按真实到达时间记录检测任务、定位结果与停靠后的各方向画面。"""
+        """按到达顺序记录视频摘要、检测任务、定位结果和停靠后各方向画面。"""
         with self._log_lock:
             self._begin_sample()
+            name = event["event"]
+            if name == "vision_frame":
+                self._log_perception_overview(video_frame=event)
+                return
             job_ids = self._trace.record_queue_event(event, self._sample_index)
             self._world_nodes.record_queue_event(event)
-            name = event["event"]
             if name in ("scene_view", "scene_vote"):
                 if name == "scene_view":
                     self._log(
@@ -392,10 +395,11 @@ class RerunVisualizer:
             json.dumps(self._trace.jobs[job_id], ensure_ascii=False, indent=2), media_type="text/plain",
         ))
 
-    def _log_perception_overview(self) -> None:
-        self._world_nodes.refresh_panels(self._panel_font)
+    def _log_perception_overview(self, *, video_frame=None) -> None:
+        if video_frame is None:
+            self._world_nodes.refresh_panels(self._panel_font)
         self._log("model/perception/summary", self._rr.TextDocument(
-            self._trace.overview(), media_type="text/markdown",
+            self._trace.overview(video_frame), media_type="text/markdown",
         ))
 
     def _log_object_progress(self) -> None:

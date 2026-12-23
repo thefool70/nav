@@ -12,6 +12,7 @@ _OBJECTS = _CATALOG["objects"]
 _SCENES = _CATALOG["scenes"]
 # 数组下标从 0 开始，类别表的 H01–H62 从 1 开始。按编号读取，不依赖 JSON 键顺序。
 OBJECT_NAMES: Tuple[str, ...] = tuple(_OBJECTS[f"H{i:02d}"]["name"] for i in range(1, len(_OBJECTS) + 1))
+SCENE_NAMES = {code: entry["zh"].split("/")[0] for code, entry in _SCENES.items()}
 
 
 def resolve_goal(target: str, mode: SearchMode, object_class: Optional[str]) -> TargetSearchGoal:

@@ -1,6 +1,6 @@
 # robot-nav
 
-机器人沿地图前沿探索。Hot62 R3 检测物体，停靠环视时用同一帧的特征判断场景。支持 [62 类物体和 14 类场景](src/robot_nav/perception/models/targets.json)。
+机器人沿地图前沿探索。Hot62 R3 每次推理同时检测物体和判断场景。最近 5 帧内，物体至少命中 2 帧，场景至少 3 帧一致。支持 [62 类物体和 14 类场景](src/robot_nav/perception/models/targets.json)。
 
 - **找沙发**时，用检测框和同帧深度定位，靠近并朝向沙发后完成。
 - **找厨房**时，先靠近冰箱、灶台等线索物体，再原地环视。未知不计票，至少两个方向认出厨房，且厨房票数严格过半，才算找到。
@@ -32,7 +32,7 @@ micromamba activate robot-nav
 python -m pip install -e '.[remote-camera,visualization]'
 ```
 
-正式搜索还需[准备推理环境、任务所需权重和相机参数](docs/hermes.md#准备环境和模型)。权重放在本机 `data/models/` 下，Git 不跟踪。
+正式搜索还需[准备推理环境、检测和场景两份权重和相机参数](docs/hermes.md#准备环境和模型)。权重放在本机 `data/models/` 下，Git 不跟踪。
 Habitat 使用独立环境，见[仿真指南](docs/habitat.md)。
 
 ## 统一运行配置

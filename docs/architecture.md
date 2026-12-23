@@ -5,7 +5,7 @@ Hermes 真机和 Habitat 仿真共用这套搜索逻辑。真机上，项目选�
 
 ## 算法如何分层
 
-地图决定探索顺序。视频、停稳扫描和到场环视共用一个 Hot62 R3 视觉进程。每帧只提取一次特征。物体检测头给出任务相关的框，只有场景任务的环视帧再用同一份特征判断场景。
+地图决定探索顺序。视频、停稳扫描和到场环视共用一个 Hot62 R3 视觉进程。每帧只提取一次特征，同时输出物体框和场景标签，再按视角融合。只有停靠后的环视结果参与最终场景投票。
 
 ```mermaid
 flowchart TD
@@ -14,7 +14,8 @@ flowchart TD
     frame --> features["Hot62 R3 · 共享图像特征"]
     features --> vision["物体检测头"]
     space --> decide{"按任务选择行为"}
-    vision -.->|与任务相关的物体线索| decide
+    vision --> objects["同一物体至少 2 帧"]
+    objects -.->|与任务相关的物体线索| decide
     history["搜索历史"] --> decide
     decide -->|探索| explore["规划扫描朝向、探索点或回退点"]
     decide -->|处理线索| approach["定位物体、选择停靠点"]
@@ -22,8 +23,9 @@ flowchart TD
     approach --> motion
     motion -->|下一帧| frame
     motion -->|执行反馈| history
-    features -->|仅停靠环视| scene["场景分类头"]
-    scene -->|逐向分类| confirm["场景投票"]
+    features --> scene["场景分类头"]
+    scene --> stable["同方向至少 3 帧一致"]
+    stable -->|仅停靠环视| confirm["每个方向一票"]
     confirm -->|确认后结束，否则继续搜索| decide
 ```
 
@@ -32,7 +34,7 @@ flowchart TD
 | 层次 | 要回答的问题 | 主要实现 |
 | --- | --- | --- |
 | 环境观测 | 机器人在哪，周围有什么？ | [Hermes 适配器](../src/robot_nav/platforms/hermes/adapter.py) 或 [Habitat 适配器](../src/robot_nav/platforms/habitat/adapter.py) 提供统一导航帧 |
-| 环境理解 | 哪些地方可达，画面中有目标吗？ | [前沿提取](../src/robot_nav/navigation/frontiers.py) 计算可达自由区与未知区的交界，[视觉模型](../src/robot_nav/perception/models/vision/model.py)检测物体，环视时判断场景 |
+| 环境理解 | 哪些地方可达，画面中有目标吗？ | [前沿提取](../src/robot_nav/navigation/frontiers.py) 计算可达自由区与未知区的交界，[视觉模型](../src/robot_nav/perception/models/vision/model.py)检测物体并判断场景，[多帧融合](../src/robot_nav/perception/temporal.py)核对连续观测 |
 | 行为决策 | 继续探索，还是先处理目标？ | [导航入口](../src/robot_nav/navigation/navigator.py) 先处理当前线索和剩余历史线索，再考虑探索 |
 | 动作规划 | 朝哪看，往哪走，停在哪里？ | [扫描](../src/robot_nav/navigation/scan.py) 选朝向，[探索](../src/robot_nav/navigation/exploration.py) 选前沿或回退点，[目标搜索](../src/robot_nav/navigation/target_search.py) 选停靠位姿 |
 | 执行与反馈 | 动作完成了吗，失败后怎么办？ | [真机执行器](../src/robot_nav/platforms/hermes/motion_executor.py) 监控运动并报告结果，导航根据动作用途决定如何恢复 |
@@ -74,9 +76,9 @@ flowchart TD
 ## 跟着机器人找厨房
 
 1. **在岔口选路。** [厨房预设](../src/robot_nav/perception/models/targets.json)列出冰箱、灶台、油烟机等线索。机器人扫描左右两边，按前沿跨度和路径长度选路。若先选左边，就记下右边供回退时使用。
-2. **移动中看到冰箱。** R3 检出冰箱，感知模块保留检测框、同帧深度和拍摄位姿。当前动作返回后，运行循环在下一周期领取线索。途中拍到的厨房画面不计入到场投票。
+2. **移动中看到冰箱。** R3 在最近 5 帧中至少两次看到同一台冰箱，感知模块保留命中框、同帧深度和拍摄位姿。当前动作返回后，运行循环在下一周期领取线索。途中拍到的厨房画面不计入到场投票。
 3. **从新位置接近冰箱。** 运行循环先让底盘停稳。感知用[拍摄时的观测定位](../src/robot_nav/perception/object_localizer.py)，导航用**当前地图**选择停靠点。如果有人挡路导致 Hermes 停滞，底盘先取消动作。停稳后人已走开，就重发一次原停靠点。若同一处持续受阻，按首次出发时的通道范围建墙，再交回导航换点。
-4. **环视确认厨房。** 找冰箱到此就完成了。找厨房时，[运行循环](../src/robot_nav/pipeline/navigation_loop.py)让底盘分方向拍照，R3 同时给出场景判断和物体框。场景判断用于投票，物体框用于在明确否决时排除已定位的错误线索。转回原朝向并停稳后，按[本轮投票](algorithm.md#发现线索后怎样接近)决定结束或继续搜索。
+4. **环视确认厨房。** 找冰箱到此就完成了。找厨房时，[运行循环](../src/robot_nav/pipeline/navigation_loop.py)让底盘每个方向连拍 5 帧。至少 3 帧认出厨房，该方向才给厨房投一票。每个方向的场景判断用于整圈投票，物体框用于在明确否决时排除已定位的错误线索。转回原朝向并停稳后，按[本轮投票](algorithm.md#发现线索后怎样接近)决定结束或继续搜索。
 
 ## 谁维护哪些数据
 
@@ -86,7 +88,7 @@ flowchart TD
 | 平移是否停滞、停稳后前方是否持续受阻 | Hermes [运动监控](../src/robot_nav/platforms/hermes/motion_blockage.py) 保存本次位姿窗口和首条有效路径，[运动执行器](../src/robot_nav/platforms/hermes/motion_executor.py) 在停车复核期间保留首帧候选位置 | 停滞即取消。确认持续受阻才建墙，否则由[适配器](../src/robot_nav/platforms/hermes/adapter.py) 最多重发一次原目标 |
 | 当前帧有哪些前沿和移动候选 | [前沿计算](../src/robot_nav/navigation/frontiers.py) 在同一帧、同一组排除点下复用结果，换帧后失效 | 扫描看完整边界，[探索决策](../src/robot_nav/navigation/exploration.py) 根据历史选择前进或回退 |
 | 哪些方向检查过、哪些分支待回退、当前在处理哪条线索 | 搜索核心更新 `SearchState`，运行循环传给下一周期 | 选择下一步，避免重复探索，处理动作失败 |
-| 哪张图产生了线索、哪些任务还在分析 | [SemanticPerception](../src/robot_nav/perception/session.py) 管理快照、检测队列、待领取线索和已否决实例 | 后台检测、登记扫描覆盖、用历史画面定位 |
+| 哪张图产生了线索、哪些任务还在分析 | [SemanticPerception](../src/robot_nav/perception/session.py) 管理视频窗口、连拍队列、定位快照、待领取线索和已否决实例 | 后台检测、登记扫描覆盖、用历史画面定位 |
 
 例如，激光已扫过门口，扫描照片也已提交，但模型还没返回结果。地图可以显示通道可走，搜索状态仍把这个视角记为待分析。
 
@@ -121,6 +123,6 @@ Hermes 自身负责全方向 SLAM。上层借用底盘地图的原点、分辨�
 ## 启动与退出
 
 - 只读预检直接读取设备状态和一帧数据，跳过模型、导航循环与清图。
-- 正式运行先解析任务类别，准备日志和可视化。推理进程加载 R3，场景任务额外加载配套场景头。校验并预热成功后再[创建设备或仿真环境](../src/robot_nav/platforms/setup.py)。
+- 正式运行先解析任务类别，准备日志和可视化。推理进程加载 R3 检测权重和配套场景头。校验并预热成功后再[创建设备或仿真环境](../src/robot_nav/platforms/setup.py)。
 - Hermes 会先取消已有任务、清空底盘地图并启用建图，然后连接相机。默认在取得首张激光快照后前移 1 m，再进入搜索循环。
 - 退出时先处理残留动作并关闭设备采集，再释放感知资源、结束日志。随车的外部相机发布器独立运行，详见 [Hermes 使用说明](hermes.md)。

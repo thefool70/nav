@@ -43,6 +43,7 @@ from robot_nav.navigation.target_search import (
     scene_turn_failure,
 )
 from robot_nav.perception.session import MAX_SNAPSHOTS, SemanticPerception
+from robot_nav.perception.temporal import WINDOW_SIZE
 from robot_nav.recording.timing import measure_stage
 from robot_nav.recording.run_log import (
     NavigationRunLogger,
@@ -136,7 +137,7 @@ def run_navigation_cycle(
     if decision.status is NavigationStatus.NEEDS_OBJECT_LOCALIZATION:
         chassis.stop()
     with measure_stage(timings, "cycle.supply_perception"):
-        decision = _supply_perception(cycle, goal, decision, perception)
+        decision = _supply_perception(chassis, cycle, goal, decision, perception)
     if decision.status is NavigationStatus.NEEDS_SCENE_CONFIRMATION:
         chassis.stop()
         _sync_perception_pause(decision.state, perception)
@@ -153,14 +154,15 @@ def run_navigation_cycle(
 
 
 def _confirm_scene_at_target(chassis, frame, goal, decision, perception, *, on_cycle):
-    """每个方向先拍一张再转向，回到原朝向后对本轮单帧分类投票。"""
+    """每个方向先连拍再转向，转回原朝向后每个方向只计一票。"""
     state = decision.state
     clue = state.active_target_clue
     headings = plan_scene_turns(frame, max_views=MAX_SNAPSHOTS)
     map_id = frame.obstacle_map.frame_id
     views = []
     for index, heading in enumerate(headings, 1):
-        views.append(perception.capture_scene_view(frame, index))
+        samples = chassis.read_camera_burst(WINDOW_SIZE)
+        views.append(perception.capture_scene_view(frame, index, samples))
         perception.check_scene_snapshot_budget(views)
 
         turn = scene_turn(state, frame.pose, heading, index, len(headings))
@@ -202,6 +204,7 @@ def _prepare_state(
 
 
 def _supply_perception(
+    chassis: ChassisInterface,
     cycle: DecisionContext,
     goal: TargetSearchGoal,
     decision: NavigationResult,
@@ -218,7 +221,8 @@ def _supply_perception(
         _sync_perception_pause(state, perception)
         with measure_stage(cycle.timings, "observer.capture_scan"):
             coverage = prepare_scan_capture(cycle, state)
-            perception.submit_scan(cycle.frame, coverage=coverage)
+            samples = chassis.read_camera_burst(WINDOW_SIZE)
+            perception.submit_scan(cycle.frame, samples, coverage=coverage)
         pending, pending_views = perception.pending_counts()
         state = receive_perception(state, pending=pending, pending_views=pending_views)
         return record_scanned_direction(cycle, state, coverage)

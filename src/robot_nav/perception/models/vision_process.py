@@ -19,7 +19,7 @@ from robot_nav.perception.snapshots import BufferedScanImage
 
 @dataclass(frozen=True)
 class VisionConfig:
-    """视觉模型的运行环境与视频采样频率；扫描图另外按需检测一次。"""
+    """视觉模型的运行环境与视频采样频率。"""
 
     python_executable: str
     device: str
@@ -27,7 +27,6 @@ class VisionConfig:
     timeout_s: float
     frequency_hz: float
     confidence: float
-    enable_scene: bool
 
 
 class VisionClosed(RuntimeError):
@@ -46,7 +45,7 @@ class VisionProcess:
         # 进程意外退出后，下次请求可以用同一组参数重新装载模型。
         self._model_params = {
             "classes": classes, "model_dir": str(config.model_dir.resolve()),
-            "enable_scene": config.enable_scene, "device": config.device, "confidence": config.confidence,
+            "device": config.device, "confidence": config.confidence,
         }
         self._process = None
         self._requests = None
@@ -59,24 +58,16 @@ class VisionProcess:
         """在创建设备前校验并预热本次任务需要的模型。"""
         return self._request({"initialize": True})["selection"]
 
-    def detect(self, image: BufferedScanImage) -> Tuple[TargetObservation, ...]:
-        """普通扫描和视频只请求物体检测。"""
-        return _observations(self._infer(image, classify_scene=False))
-
-    def scene_view(self, image: BufferedScanImage) -> Tuple[Tuple[TargetObservation, ...], ScenePrediction]:
-        """环视在同一张图上取 R3 关联物体和场景分类结果。"""
-        result = self._infer(image, classify_scene=True)
+    def infer(self, image: BufferedScanImage) -> Tuple[Tuple[TargetObservation, ...], ScenePrediction]:
+        """物体与场景始终共享一次主干推理。"""
+        result = self._request(
+            {"width_px": image.width_px, "height_px": image.height_px}, rgb_bytes=image.rgb_bytes,
+        )
         return _observations(result), ScenePrediction(**result["scene"])
 
     def close(self):
         self._closed.set()
         self._stop()
-
-    def _infer(self, image: BufferedScanImage, *, classify_scene: bool):
-        return self._request(
-            {"width_px": image.width_px, "height_px": image.height_px, "classify_scene": classify_scene},
-            rgb_bytes=image.rgb_bytes,
-        )
 
     def _request(self, payload, *, rgb_bytes=None):
         """串行请求模型；RGB 和结果走管道，磁盘仅保留模型错误日志。"""

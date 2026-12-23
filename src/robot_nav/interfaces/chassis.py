@@ -2,7 +2,7 @@
 
 from typing import Optional, Protocol, Tuple, runtime_checkable
 
-from robot_nav.interfaces.types import NavigationFrame, ObstacleMap, Pose2D, RelativePoseCommand
+from robot_nav.interfaces.types import CameraSample, NavigationFrame, ObstacleMap, Pose2D, RelativePoseCommand
 
 
 class RecoverableMotionError(RuntimeError):
@@ -37,7 +37,7 @@ class MotionBlockedError(RecoverableMotionError):
 
 
 class ChassisInterface(Protocol):
-    """底盘最小接口：读取一帧感知，发送相对位姿控制命令。
+    """底盘最小接口：读取导航帧、停稳连拍、发送相对位姿控制命令。
 
     厂商原始协议、单位换算与坐标转换由具体实现负责，不在此猜测。当前调用
     发送函数返回表示已到位或已明确失败；Hermes 到位后可保留旧 Action，
@@ -46,6 +46,10 @@ class ChassisInterface(Protocol):
 
     def read_frame(self) -> NavigationFrame:
         """读取一帧感知快照（深度、位姿、障碍图与可选图像）。"""
+        ...
+
+    def read_camera_burst(self, count: int) -> Tuple[CameraSample, ...]:
+        """停稳后取 count 个采集时间严格递增的新帧，独立于普通视频和地图。"""
         ...
 
     def send_relative_pose(self, command: RelativePoseCommand) -> None:

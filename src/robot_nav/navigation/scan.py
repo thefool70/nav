@@ -161,7 +161,7 @@ def record_scanned_direction(
     scanned_state = replace(state, scan_views=state.scan_views + (captured_view,))
     if len(scanned_state.scan_views) < len(state.scan_headings_world_rad):
         return continue_scanning(cycle, scanned_state)
-    # 末张扫描提交后直接按地图选点，检测结果由运行层在后续周期接收。
+    # 末组扫描提交后直接按地图选点，检测结果由运行层在后续周期接收。
     return select_exploration_target(cycle, scanned_state)
 
 

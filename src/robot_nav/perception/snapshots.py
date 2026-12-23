@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
-from itertools import chain
 from typing import Optional, Tuple
 
 import numpy as np
 
+from robot_nav.interfaces.geometry import horizontal_view_angles
 from robot_nav.interfaces.types import (
     CameraExtrinsics,
     CameraIntrinsics,
     NavigationFrame,
     ObservationView,
-    ScenePrediction,
+    CameraSample,
     TargetObservation,
 )
 
@@ -43,20 +43,20 @@ class CapturedView:
     depth: Optional[np.ndarray] = None
     source: str = "scan"
     observations: Tuple[TargetObservation, ...] = ()
-    scene: Optional[ScenePrediction] = None
+    scene_label: str = "U00"
 
 
-def buffer_scan_image(frame: NavigationFrame) -> BufferedScanImage:
-    """保留原始分辨率与同帧标定，让归一化框直接对应历史 RGB-D。"""
-    if frame.rgb is None or frame.camera_intrinsics is None:
-        raise ValueError("目标检测需要 RGB 和相机内参")
-    return BufferedScanImage(
-        width_px=len(frame.rgb[0]),
-        height_px=len(frame.rgb),
-        rgb_bytes=bytes(chain.from_iterable(chain.from_iterable(frame.rgb))),
-        intrinsics=frame.camera_intrinsics,
-        camera_extrinsics_in_robot=frame.camera_extrinsics_in_robot,
-    )
+def buffer_image(sample: CameraSample) -> BufferedScanImage:
+    height, width = sample.rgb.shape[:2]
+    return BufferedScanImage(width, height, sample.rgb.tobytes(), sample.intrinsics, sample.extrinsics)
+
+
+def capture_view(sample: CameraSample, image: BufferedScanImage, source: str) -> CapturedView:
+    """保留与候选框配套的标定、深度和实际位姿，扫描的地图覆盖另行登记。"""
+    offset, fov = horizontal_view_angles(sample.intrinsics, image.width_px, sample.extrinsics.yaw_rad)
+    coverage = ObservationView(sample.pose, sample.pose.yaw_rad + offset, fov, sample.timestamp_s)
+    return CapturedView(image, coverage, sample.map_frame_id,
+                        freeze_depth(sample.depth_m, image.width_px, image.height_px), source=source)
 
 
 def freeze_depth(depth, width: int, height: int) -> Optional[np.ndarray]:

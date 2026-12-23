@@ -18,10 +18,10 @@
       "object_class": "物体搜索时指定检测类别，为 null 时使用 target。场景搜索按场景清单选择物体。",
       "object_python": "视觉模型使用的 Python 解释器，为 null 时自动选择已有 robot-nav 环境或当前解释器。",
       "object_device": "视觉模型推理设备，例如 cuda 或 cpu，与仿真渲染设备独立。",
-      "vision_model_dir": "Hot62 R3 检测权重所在目录。场景任务从同一目录加载配套的场景头。",
+      "vision_model_dir": "两种任务均从该目录加载 Hot62 R3 检测权重与配套场景头。",
       "detection_frequency_hz": "视频检测频率上限（Hz），取最新帧，扫描图和环视图另行处理。",
       "object_timeout_s": "一次视觉模型请求的超时时间（秒）。",
-      "detection_confidence": "两种搜索模式共用的物体检测最低置信度。"
+      "detection_confidence": "两种搜索模式共用的单帧物体检测阈值，多帧确认前生效。"
     },
     "object_class": null,
     "object_python": null,

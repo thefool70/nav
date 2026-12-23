@@ -6,6 +6,7 @@ import math
 from typing import Any, Mapping, Tuple
 
 from robot_nav.interfaces.types import NavigationResult
+from robot_nav.perception.models.targets import SCENE_NAMES
 
 
 def job_path(job_id: int) -> str:
@@ -14,11 +15,16 @@ def job_path(job_id: int) -> str:
 
 def displayed_detection(job):
     """有线索时跟随导航实际选中的框，避免迟到的 completed 把它换回模型首选。"""
+    if "completed_frame" not in job:
+        return None  # 尚未收到融合选中的代表图，不能在连拍首帧上画其它帧的框。
     return job.get("selected_detection", job.get("detection"))
 
 
 def detection_text(job) -> str:
-    detection = displayed_detection(job)
+    return _object_text(displayed_detection(job))
+
+
+def _object_text(detection) -> str:
     if detection is None:
         return "-"
     if not detection["found"]:
@@ -26,14 +32,32 @@ def detection_text(job) -> str:
     return f"{detection['class_text']} {detection['confidence']:.2f}"
 
 
+def _scene_name(label: str) -> str:
+    return "U00 未知" if label == "U00" else f"{label} {SCENE_NAMES[label]}"
+
+
 def scene_text(row: Mapping[str, Any]) -> str:
-    """U00 表示拒识，原分数是候选类别概率，不能当成未知类概率。"""
-    label = row.get("scene_label")
-    if label is None:
-        return "-"
-    if label == "U00":
-        return "U00 (unknown)"
-    return f"{label} {row['scene_confidence']:.2f}"
+    """未达阈值时仍展示最高已知类别的票数，避免把它误读为 U00 的得票。"""
+    label = row["scene_label"]
+    prefix = "已知最高 " if label == "U00" else ""
+    return f"{_scene_name(label)} ({prefix}{row['scene_votes']}/{row['sample_count']})"
+
+
+def _video_text(event: Mapping[str, Any]) -> str:
+    """单帧被拒识时，候选类别概率不代表未知的概率。"""
+    label = event["raw_scene_label"]
+    raw_scene = _scene_name(label)
+    if label != "U00":
+        raw_scene += f" {event['raw_scene_confidence']:.2f}"
+    fused_object = _object_text(event)
+    if event["found"]:
+        fused_object += f" ({event['object_votes']}/{event['sample_count']})"
+    return (
+        f"| Video #{event['frame_count']} | Single frame | Fused |\n"
+        "| --- | --- | --- |\n"
+        f"| Scene | {raw_scene} | {scene_text(event)} |\n"
+        f"| Object | {_object_text(event['raw_detection'])} | {fused_object} |"
+    )
 
 
 class PerceptionTrace:
@@ -45,6 +69,8 @@ class PerceptionTrace:
         self.cycle_index = 0
         self.current_usage = ""
         self.queue_stopped = False
+        self._video_summary = ""
+        self._jobs_summary = ""
 
     def record_queue_event(self, event: Mapping[str, Any], frame_index: int) -> Tuple[int, ...]:
         """只给普通检测任务建立索引，不在内存里重复保留原图。"""
@@ -100,7 +126,9 @@ class PerceptionTrace:
             summary = f"Scanning · {view_id} views"
         else:
             status = "confirmed" if event["confirmed"] else "rejected" if event["rejected"] else "inconclusive"
-            counts = " · ".join(f"{label} × {n}" for label, n in event["counts"].items()) or "No valid votes"
+            counts = " · ".join(
+                f"{_scene_name(label)} × {n}" for label, n in event["counts"].items()
+            ) or "No valid votes"
             summary = (
                 f"**{event['target']} ({', '.join(event['scene_ids'])}) · {status}**\n\n"
                 f"Target votes {event['target_votes']} · valid {event['valid_votes']} "
@@ -111,16 +139,23 @@ class PerceptionTrace:
             "| Image | Heading | Scene | Objects |", "| --- | ---: | --- | --- |", *self.scene_rows,
         ])
 
-    def overview(self) -> str:
+    def overview(self, video_frame=None) -> str:
+        """视频帧只更新即时结果。任务和周期事件重新生成下方的任务摘要。"""
+        if video_frame is None:
+            self._jobs_summary = self._jobs_text()
+        else:
+            self._video_summary = _video_text(video_frame)
+        return f"# Hot62 R3 detections\n\n{self._video_summary}\n\n{self._jobs_summary}"
+
+    def _jobs_text(self) -> str:
         queued = sum(row.get("event") == "queued" and "stopped_frame" not in row
                      for row in self.jobs.values())
         waiting = sum("completed_frame" in row and "received_cycle" not in row for row in self.jobs.values())
-        lines = ["# Hot62 R3 detections", "",
-                 f"**Queued:** {queued} | **Awaiting navigation:** {waiting}", "",
+        lines = [f"**Queued:** {queued} | **Awaiting navigation:** {waiting}", "",
                  self.current_usage, ""]
         if self.queue_stopped:
             lines.extend(["**Detection queue stopped.**", ""])
-        lines.extend(["| Job | Source | Detection | Navigation |", "| --- | --- | --- | --- |"])
+        lines.extend(["| Job | Source | Detection | Scene | Navigation |", "| --- | --- | --- | --- | --- |"])
         for job_id in sorted(self.jobs, reverse=True)[:8]:
             row = self.jobs[job_id]
             if "stopped_frame" in row:
@@ -132,6 +167,7 @@ class PerceptionTrace:
             usage = f"received C{row['received_cycle']}" if "received_cycle" in row else "-"
             if row.get("clue_ids"):
                 usage += " / clue"
+            scene = scene_text(row) if "completed_frame" in row else "-"
             lines.append(f"| [J{job_id}](recording://{job_path(job_id)}) | "
-                         f"{row.get('source', '-')} | {status} | {usage} |")
+                         f"{row.get('source', '-')} | {status} | {scene} | {usage} |")
         return "\n".join(lines)

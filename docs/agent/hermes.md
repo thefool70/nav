@@ -78,6 +78,7 @@ cd /home/hri/data_publisher
 
 发布器每次启动在 `/home/hri/data_publisher/logs/rgbd-publisher-*.jsonl` 写诊断。按事件时间看 `stage`、累计值和 `interval_counts`。
 同一份日志中 `captured` 和 `published` 是发布器计数。导航端对照 `vision_frame` 的 `received`、`replaced` 和 `frame_count` 区分收到、被覆盖、实际推理的视频帧。
+`HermesAdapter.read_camera_burst` 分流的 5 帧不会再进视频计数。整组等待上限为相机等待时长加 `request_timeout_s`，远程默认 3 + 5 秒，USB 默认 2 + 5 秒。断流或后台故障仍会提前中止。
 
 | 症状 | 检查字段与入口 |
 | --- | --- |

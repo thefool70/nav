@@ -15,7 +15,7 @@
 | 有 RRD，无窗口 | `rerun_viewer`、终端的“Rerun 自动录制文件” | `record` 仅写文件，`web` 不自动打开浏览器，`native` 才启动桌面 App。文件先于实时流创建，空文件无法证明启动完成 |
 | 录制路径报错 | `rerun_view.py::RerunVisualizer.__init__` | 默认 `data/run_logs/rerun-*.rrd`。`--rerun-save` 独占创建新文件，已有路径会报错 |
 | 周期仍输出，某一面板停更 | 终端的“已停用”及 `recording/run_log.py::optional_callback` | 包装后的回调遇到 `OSError / RuntimeError` 只停用该回调。类型、字段等程序错误仍向外传播 |
-| 有 JSONL 事件却找不到对应 RRD 帧 | `pipeline/launch.py::_perception_event_callback` | `scan_prepared` 与 `vision_frame` 只写 JSONL。单帧耗时、积压和覆盖计数查 [感知排错](perception.md) |
+| 有 JSONL 事件却找不到对应 RRD 帧 | `pipeline/launch.py::_perception_event_callback` | `vision_frame` 更新 Perception 文本，不额外存图。单帧耗时、积压和覆盖计数查 [感知排错](perception.md) |
 
 若已获运行授权，隔离启动故障时可保持其他参数不变，只加 `--no-rerun`。
 Habitat 示例 `apartment_1.glb` 缺少 `.scn` 或 `info_semantic.json` 的警告若随后仍有导航周期，
@@ -64,7 +64,7 @@ Habitat 示例 `apartment_1.glb` 缺少 `.scn` 或 `info_semantic.json` 的警�
 - 离线用 `rerun.dataframe.load_recording(path)` 读 `frame` 时间线。Arrow 转 Python 前可省略
   `log_time` 或先转为整数，避免无 pandas 时纳秒时间戳转换失败。
 - `rerun_view.py::_begin_sample` 为决策、运动帧、底盘状态和感知事件分别推进
-  `frame`。`log_motion_plan` 通常复用当前帧。每次环视采图与最终投票各有一帧。
+  `frame`。`log_motion_plan` 通常复用当前帧。环视每个方向的融合结果和整圈投票各有一帧。
 - `perception_trace.py` 的 C 为决策回调次数。`pipeline/navigation_loop.py::_confirm_scene_at_target`
   在一个导航周期内可多次调用 `on_cycle`。跨 JSONL 与 RRD 用 J、线索 ID、拍摄时间或动作 ID 关联。
 
@@ -72,12 +72,17 @@ Habitat 示例 `apartment_1.glb` 缺少 `.scn` 或 `info_semantic.json` 的警�
 
 | 要查的内容 | RRD 实体 | 读法 |
 |---|---|---|
-| 检测摘要 | `model/perception/summary` | Perception 面板显示最近任务 J、检测结果和接收周期 C。场景分类只出现在环视记录中 |
+| 实时视频与任务摘要 | `model/perception/summary` | 两种任务都在 Debug → Perception 顶部比较 Single frame 与 Fused 的场景、物体。Video 编号对应 `vision_frame.frame_count`。下方最近 8 个 J 显示检测结果、融合场景和接收周期 C |
 | 检测任务何时被采用 | `model/hot62/jobs/J000001` | 对照 `detection`、`received_cycle` 和 `clue_ids`。扫描正常执行也可能没有检出，视频只有接纳的命中才建 J。检测结果可在记录 completed 之前被接收 |
-| 检测画面 | `world/observations/J000001/V1`、`observations/focus` | Hot62 R3 detections 先显示模型首选框 `detection`，产生线索后显示导航实际选择的 `selected_detection`。两者不同时检查实例否决记录。每个 J 对应一张图，`V1/rgb` 保留原图 |
+| 检测画面 | `world/observations/J000001/V1`、`observations/focus` | Hot62 R3 detections 先显示融合后首选框 `detection`，产生线索后显示导航实际选择的 `selected_detection`。两者不同时检查实例否决记录。扫描排队时显示首帧，完成后 `V1/rgb` 对应 `completed.representative` 指定的原图 |
 | 定位用的框 | `model/hot62/localization` | Localization box 在拍摄原图上画出用于定位的检测框。对照 `object_localized` 的任务 ID、拍摄时间、`target_source` 和 `target_world_xy`，出现框不代表已得到坐标 |
 | 环视原图 | `model/scene/views/V1` 等 | 每轮从 V1 开始重新编号。按 `scene_view` 的 `timestamp_s` 和 `view_id` 核对，回看旧轮次需先切回对应的时间点 |
-| 场景判断 | `model/scene/summary` | 仅场景模式显示 Scene vote。每张图追加朝向、场景预测与线索物体，点击 V 编号看原图。`scene_vote` 给出线索 ID、目标票、有效票、总视角数、分类计数及结论。U00 不计票，分数属于被拒识的候选类别，面板不显示该分数 |
+| 整圈场景判断 | `model/scene/summary` | 仅场景模式显示 Scene vote。每个方向一行，含朝向、融合场景、帧票数与线索物体。点击 V 编号看代表图。整圈投票每个有效方向只算一票，U00 不计票 |
+
+视频、扫描和环视均由感知模块计算融合结果。对照 `scene_label` 与 `scene_votes / sample_count`。
+`R03 厨房 (3/5)` 表示窗口内 5 帧中有 3 帧判为厨房。`U00 未知 (已知最高 2/5)` 表示得票最多的
+已知场景仅获 2 票。单帧为 U00 时隐藏 `raw_scene_confidence`，该值属于被拒识的候选场景。
+视频的 `raw_detection` 是单帧首选框，外层 `found`、`class_text`、`confidence` 对应通过融合的物体。物体旁的分数为该帧置信度，括号为首选实例命中帧数 `object_votes` 与窗口帧数 `sample_count`。
 
 `semantic_world.py::_render_job_markers` 在 `world/jobs/J000001` 用真实拍摄位置展示任务，
 相距不足 0.45 m 的任务聚合。优先显示焦点和活动任务，普通结束任务只保留最近三个位置。

@@ -90,6 +90,23 @@ class CameraExtrinsics:
     roll_rad: float = 0.0
 
 
+@dataclass(frozen=True, eq=False)
+class CameraSample:
+    """同一次采集的只读 RGB-D 数组与拍摄位姿，不携带占用图。
+
+    rgb 为 H×W×3 uint8，depth_m 为对齐的 H×W 米制浮点数。
+    timestamp_s 使用相机源时钟，pose 属于 map_frame_id 指定的地图系。
+    """
+
+    rgb: Any = field(repr=False)
+    depth_m: Any = field(repr=False)
+    intrinsics: CameraIntrinsics
+    pose: Pose2D
+    timestamp_s: float
+    extrinsics: CameraExtrinsics
+    map_frame_id: str
+
+
 @dataclass(frozen=True)
 class NavigationFrame:
     """单周期感知快照。timestamp_s 为采集时刻（秒）；pose 为机器人位姿；

@@ -50,9 +50,9 @@
 2. `unobserved_observation_points` 同时扣除已检查和待处理覆盖。`world_point_key` 将米坐标取六位小数以抵消扩图尾差，视角与距离按原坐标计算。
    - 两次光心相距 ≤ 0.10 m 可复用 `map_visible_world_xy`。跨位置看 `visible_world_xy`，还要求方位变化 ≤ 30°，旧距离 ≤ `max(1.5 × 当前距离, 当前距离 + 0.5 m)`。
    - `_depth_supports_point` 在光心高度和上下 0.25 m 投影，每处查中心和四邻像素。越界、缺测或点比实测深度远超过 0.10 m，均不能登记该点的跨位置覆盖。
-3. `build_unobserved_scan_headings` 按 2° 合并方位，优先少拍，再比较总转角。一个视场可能覆盖多个边界点。计划和观察点在本轮冻结，转角误差 ≤ 5° 才申请采图。无待查点也会按 `current_view` 拍一张。
+3. `build_unobserved_scan_headings` 按 2° 合并方位，优先少拍，再比较总转角。一个视场可能覆盖多个边界点。计划和观察点在本轮冻结，转角误差 ≤ 5° 才申请采图。无待查点也会按 `current_view` 连拍一组。
 4. `prepare_scan_capture` 合并冻结点和当前边界。`_local_coverage_points` 的 0.25 m 采样网格和首层未知格只用于记录覆盖。
-   `submit_scan` 接纳后 `record_scanned_direction` 才推进。末张可在同周期选点并清空本轮计划，`state.scan_captured_count=0` 不能单独证明没拍图。
+   `submit_scan` 接纳后 `record_scanned_direction` 才推进。末组可在同周期选点并清空本轮计划，`state.scan_captured_count=0` 不能单独证明没拍图。
 5. `perception/session.py::begin_cycle` 接收同一地图系内 Hot62 R3 已完成检测的扫描视角，`navigator.py::receive_perception` 按拍摄时间去重。
    扫描图没有检出目标也算已检查。视频帧可产生线索，但不登记扫描覆盖。
 
@@ -66,7 +66,7 @@
   在 `details.frontier_candidates` 中核对 `score = frontier_span_m − 0.05 × path_distance_m`。高分优先，同分先比较路径短者，再比较区域 ID。
 - `deferred` 表示回退或恢复暂存方向。即使当前几何分更高，也要等回到对应父节点才能恢复。
   `details` 中的新旧候选数是选择前的快照，`state.deferred_frontiers` 是提交后的暂存顺序。
-- 检测置信度决定是否产生线索，不参与前沿排序。扫描最后一张图提交后即可选点，后到的线索等当前动作结束再处理。
+- 单帧阈值和多帧判断决定是否产生线索，不参与前沿排序。扫描最后一组图提交后即可选点，后到的线索等当前动作结束再处理。
 
 ## 返回顺序异常，或失败后又走向同一片区域
 
@@ -117,6 +117,6 @@
 - `_sync_perception_pause` 在处理目标、还有排队线索或已到终态时暂停普通分析。查 `semantic_background_paused` 和 `semantic_clues_waiting`。
   只有保底线索 `fallback_clue` 时不会维持暂停，恢复后也可接纳新的视频候选。
 - `pipeline/navigation_loop.py::run_navigation` 区分日志周期 `cycle` 与决策次数。`run_navigation_cycle` 返回的 `submitted_scan` 为真时，立即进入等待也会占用一次额度。
-  `ok + waiting_for_semantics` 的纯等待不计数，每次 `wait_for_result` 最多等 1 秒。`pending_counts` 包含快照准备、在途、待接收结果和排队线索，不能只看 `semantic_queued`。
+  `ok + waiting_for_semantics` 的纯等待不计数，每次 `wait_for_result` 最多等 1 秒。`pending_counts` 包含在途、待接收结果和排队线索，不能只看 `semantic_queued`。
 - `run_end.return_code` 为 0 表示搜索完成，3 表示保底停止，1 需区分 `explore.exhausted`、输入错误、`missing_data`、周期上限或 `run_error`。
   扫描和视频的 Hot62 R3 推理异常由后台传回主循环，环视异常由当前线程抛出，都会中止运行。

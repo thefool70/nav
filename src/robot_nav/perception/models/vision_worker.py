@@ -41,7 +41,6 @@ def main() -> int:
                         classes=tuple(request["classes"]),
                         device=request["device"],
                         confidence=request["confidence"],
-                        enable_scene=request["enable_scene"],
                         on_stage=progress,
                     )
                     progress("ready")
@@ -49,7 +48,7 @@ def main() -> int:
                     result = {"selection": model.selection}
                 else:
                     image = Image.frombytes("RGB", (request["width_px"], request["height_px"]), rgb_bytes)
-                    result = model.infer(image, classify_scene=request["classify_scene"])
+                    result = model.infer(image)
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
             result = {"error": str(exc) or type(exc).__name__}

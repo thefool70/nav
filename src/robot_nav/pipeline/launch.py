@@ -119,7 +119,7 @@ def _build_perception(
     object_config = VisionConfig(
         python_executable=args.object_python, device=args.object_device, model_dir=args.vision_model_dir,
         timeout_s=args.object_timeout_s, frequency_hz=args.detection_frequency_hz,
-        confidence=args.detection_confidence, enable_scene=goal.search_mode is SearchMode.SCENE,
+        confidence=args.detection_confidence,
     )
     if goal.search_mode is SearchMode.SCENE:
         on_event({"event": "scene_objects_selected", "scene": goal.target_text,
@@ -133,8 +133,7 @@ def _perception_event_callback(on_event, run_logger: NavigationRunLogger):
 
     def callback(event):
         run_logger.log_semantic_queue_event(event)
-        # 采样和编码计时只落 JSONL，不刷新感知可视化。
-        if on_event is not None and event["event"] not in ("scan_prepared", "vision_frame"):
+        if on_event is not None:
             on_event(event)
 
     return callback

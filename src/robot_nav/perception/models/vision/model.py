@@ -1,4 +1,4 @@
-"""Hot62 R3 一次提取图像特征，检测物体并按需判断场景。"""
+"""Hot62 R3 一次提取图像特征，同时检测物体和判断场景。"""
 
 from __future__ import annotations
 
@@ -24,39 +24,35 @@ SIZE = 640
 
 
 class VisionModel:
-    def __init__(self, model_dir: Path, classes, device: str, confidence: float, enable_scene: bool, on_stage):
+    def __init__(self, model_dir: Path, classes, device: str, confidence: float, on_stage):
         self.device = torch.device(f"cuda:{device}" if device.isdigit() else device)
         self.classes = frozenset(classes)
         self.confidence = confidence
         on_stage("loading_detector")
         self.detector = _load_detector(model_dir).to(self.device)
-        self.scene = None
-        if enable_scene:
-            on_stage("loading_scene_head")
-            self.scene = SceneHead(_weights(model_dir, SCENE_HEAD)).to(self.device)
+        on_stage("loading_scene_head")
+        self.scene = SceneHead(_weights(model_dir, SCENE_HEAD)).to(self.device)
         # 在创建设备之前验证本次任务的所有推理路径。
         on_stage("warming_up")
-        self.infer(Image.new("RGB", (SIZE, SIZE)), classify_scene=enable_scene)
+        self.infer(Image.new("RGB", (SIZE, SIZE)))
         self.selection = {
             "model_dir": str(model_dir), "device": str(self.device), "classes": classes,
             "confidence": confidence, "version": "Hot62 R3 at200 EMA 23",
-            "detector": DETECTOR[0], "scene_head": SCENE_HEAD[0] if enable_scene else None,
+            "detector": DETECTOR[0], "scene_head": SCENE_HEAD[0],
         }
 
     @torch.inference_mode()
-    def infer(self, image: Image.Image, *, classify_scene: bool) -> dict:
+    def infer(self, image: Image.Image) -> dict:
         """保持交接版的 RGB 拉伸预处理。归一化 xyxy 可直接投回原图上的深度。"""
         tensor = transforms.to_tensor(transforms.resize(image, [SIZE, SIZE]))
         tensor = transforms.normalize(tensor, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
         batch = tensor.unsqueeze(0).to(self.device)
         with torch.autocast("cuda", dtype=torch.float16, enabled=self.device.type == "cuda"):
             output, features = self.detector(batch)
-        result = {"observations": _target_boxes(output, self.classes, self.confidence)}
-        if classify_scene:
-            if self.scene is None:
-                raise RuntimeError("物体任务未加载场景分类器")
-            result["scene"] = self.scene(*features)
-        return result
+        return {
+            "observations": _target_boxes(output, self.classes, self.confidence),
+            "scene": self.scene(*features),
+        }
 
 
 def _weights(folder, spec):
