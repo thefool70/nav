@@ -143,6 +143,10 @@ def _add_hermes_parser(adapters):
         help="明确允许真机创建运动 Action",
     )
     hermes.add_argument("--startup-forward-m", type=_non_negative_float, help="启动前移距离，0 表示跳过")
+    hermes.add_argument(
+        "--fill-laser-gaps", action=argparse.BooleanOptionalAction, default=True,
+        help="默认用相邻远距激光补全当前地图中的窄缝，可用 --no-fill-laser-gaps 关闭",
+    )
     _add_hermes_tuning(hermes)
     _add_camera_source_arguments(hermes)
 

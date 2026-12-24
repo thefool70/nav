@@ -41,6 +41,11 @@ class PathObstacle:
     offset_m: float
     window: _PathWindow
 
+    def was_measured_free(self) -> bool:
+        """真实回波在补全格上也要停车，只有出发时实测空闲的参考点才允许建墙。"""
+        departure = self.window.departure_map
+        return departure.measured_free(*world_to_nearest_grid_cell(self.center, departure))
+
     def wall_at(self, stopped_pose: Pose2D) -> Pose2D:
         """沿命中段定向。法向朝向障碍一侧，避免留净空时把墙推到车后。"""
         x, y = self.center

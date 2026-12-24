@@ -105,7 +105,7 @@ World history 的 V1 点沿拍摄方向前移 0.30 m，箭头起点才是拍摄�
 ## 地图和轨迹错位，或动作反馈看似重复
 
 - **底图**。`world/occupancy` 与 `map/occupancy` 共用当前 `obstacle_map`。
-  `_occupancy_to_rgb_numpy` 以灰、白、黑显示未知、自由、占用。浅棕净空只覆盖自由格，
+  `_occupancy_to_rgb_numpy` 以灰、白、黑显示未知、实测自由、占用。浅青色标记 `inferred_free`，浅棕净空覆盖两种自由格，
   洋红为人工墙。Map details 再画绿色 Frontier 轮廓与黄色选点。画面是否已检查另查扫描覆盖。
 - **坐标**。World 显示 `(x, -y)`。读取 `world/robot_view` 的平移量可还原机器人中心，
   `world/robot` 是朝向三角形。`_log_world_map` 上下翻图，同时处理原点 yaw、分辨率与半格偏移。

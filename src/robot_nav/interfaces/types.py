@@ -50,6 +50,11 @@ class ObstacleMap:
     clearance_m: float = 0.0
     # 离散激光射线之间可能留下封闭小孔，前沿提取按此来源决定是否过滤。
     from_laser_scan: bool = False
+    # 仅本快照推断为空闲的格子，参与规划，不能用作出发前已测得空闲的证据。
+    inferred_free: frozenset[Tuple[int, int]] = frozenset()
+
+    def measured_free(self, row: int, col: int) -> bool:
+        return self.occupancy[row][col] == 0.0 and (row, col) not in self.inferred_free
 
     @cached_property
     def clearance_mask(self) -> Tuple[bytes, ...]:

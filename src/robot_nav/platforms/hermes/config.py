@@ -18,6 +18,7 @@ class HermesConfig:
     request_timeout_s: float
     camera: Optional[D435iConfig]
     camera_extrinsics_in_robot: CameraExtrinsics
+    fill_laser_gaps: bool
     motion_frame_interval_s: float
     minimum_localization_quality: int
 

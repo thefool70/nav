@@ -349,6 +349,7 @@ def _map_summary(frame: NavigationFrame) -> Mapping[str, Any]:
         "resolution_m": obstacle_map.resolution_m,
         "origin": asdict(obstacle_map.origin),
         "free_cells": free_count,
+        "inferred_free_cells": len(obstacle_map.inferred_free),
         "occupied_cells": occupied_count,
         "unknown_cells": unknown_count,
         "virtual_wall_cells": len(obstacle_map.virtual_walls),

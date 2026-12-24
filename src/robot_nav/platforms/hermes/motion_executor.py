@@ -249,8 +249,13 @@ class HermesMotionExecutor:
                     raise MotionStalledError(detail) from exc
 
                 obstacle = self._confirm_obstacle(move, exc.obstacle)
-                self._commit_wall(move, stopped_pose, obstacle.wall_at(stopped_pose), "原路径持续受阻")
                 x, y = obstacle.center
+                if not obstacle.was_measured_free():
+                    self.check_stop_requested()
+                    reason = f"Hermes Action #{action_id} 补全格 ({x:.3f}, {y:.3f}) 持续受阻，跳过建墙"
+                    self._report_action_progress(reason)
+                    raise RecoverableMotionError(reason) from exc
+                self._commit_wall(move, stopped_pose, obstacle.wall_at(stopped_pose), "原路径持续受阻")
                 raise MotionBlockedError(
                     f"Hermes Action #{action_id} 停稳后确认原路径 ({x:.3f}, {y:.3f}) 持续受阻"
                 ) from exc

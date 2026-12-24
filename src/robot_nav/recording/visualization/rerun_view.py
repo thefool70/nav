@@ -54,6 +54,7 @@ from robot_nav.recording.visualization.view_geometry import (
 
 UNKNOWN_RGB = (90, 90, 90)
 FREE_RGB = (235, 235, 235)
+INFERRED_FREE_RGB = (157, 226, 218)
 OCCUPIED_RGB = (25, 25, 25)
 CLEARANCE_RGB = (232, 188, 134)
 VIRTUAL_WALL_RGB = (211, 30, 117)
@@ -912,6 +913,8 @@ def _occupancy_to_rgb_numpy(grid: ObstacleMap) -> np.ndarray:
     free = values <= OCCUPANCY_THRESHOLD
     image = np.full((*values.shape, 3), UNKNOWN_RGB, dtype=np.uint8)
     image[free] = FREE_RGB
+    for row, col in grid.inferred_free:
+        image[row, col] = INFERRED_FREE_RGB
     image[values > OCCUPANCY_THRESHOLD] = OCCUPIED_RGB
     if grid.clearance_mask:
         clearance = np.frombuffer(b"".join(grid.clearance_mask), dtype=np.bool_).reshape(values.shape)

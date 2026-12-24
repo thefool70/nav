@@ -7,7 +7,8 @@
 
 [思岚 Hermes + D435i](docs/hermes.md) 和 [Habitat 仿真](docs/habitat.md) 共用搜索算法。
 真机使用 Hermes 提供的位姿和激光测距，上层自行维护一张占用地图。
-移动时沿首条有效规划检查前方 0.8 m，新增障碍触发停车。停稳后持续受阻 3 秒才按这条路线[建人工墙](docs/algorithm.md#hermes-人工墙)。
+默认用[相邻激光补全](docs/algorithm.md#hermes-激光补全)当前地图中的窄缝，可用 `--no-fill-laser-gaps` 关闭。
+移动时沿首条有效规划检查前方 0.8 m，新增障碍触发停车。停稳后持续受阻 3 秒，且该处出发时实测空闲，才按这条路线[建人工墙](docs/algorithm.md#hermes-人工墙)。
 
 ## 从这里开始
 

@@ -114,12 +114,19 @@ cd /home/hri/data_publisher
 光心与车身中心可能分属两格。起点无自由圆豁免。若脚下未知，`navigation/frontiers.py::reachable_free_distances` 从最近自由格起算，实际路径仍从车体位置起算。
 `--startup-forward-m 0` 和 `--max-unknown-path-m 0` 同用时，前置相机留下的短未知段可能触发取消。
 
+### 相邻激光补全
+
+- Hermes 默认开启相邻激光补全，`--no-fill-laser-gaps` 关闭，`--fill-laser-gaps` 显式开启。查 `run_start.configuration.fill_laser_gaps`。每帧 `obstacle_map.inferred_free_cells` 是 `free_cells` 的子集。Rerun 保存占用图和相机深度，未保存原始激光角度。
+- `rest_client.py::parse_laser_scan` 只让有效点进入 `scan.points`。显式无效角度阻断插值，任一无效点缺少可用角度时整帧跳过补全。
+- `laser_map.py::_gap_rays` 按相机朝向展开角度并排序。缝两侧各需两束射线，测距均不小于 5 m 加光心偏移长度与一格余量，同侧角差不超过 0.5°。缺角不超过 6°，宽度上限 0.20 m，补到两束间距达到上限为止。
+- 实测历史更新后，插值只标记视场内的未知格，每条插值射线遇实测占用即止。快照按当前原点换算 `inferred_free`，人工墙优先。推断不进历史，下帧重算。已冻结的选点图和出发图仍保留各自的快照。
+
 ### 世界目标偏移或路径被拒绝
 
 - 目标命中时检查 `stop_requested`。正常轮询可被唤醒，`HermesStopRequested` 退出整条运动命令，`adapter.py::_send_relative_pose` 调用 `stop()`。终态等待和 `_wait_for_stopped_pose` 必须完成，失败向上传播。不要把指令终态当成已确认停稳。
 - `pipeline/navigation_loop.py::_send` 按 `ActionConstraint.REQUIRE_KNOWN_PATH` 传递决策地图和 `reference_pose=frame.pose`。`HermesAdapter._dispatch_pose` 用参考位姿还原世界目标与 yaw，最新位姿用于判断剩余位移。对照 `cycle_decision.result.command.target_world_xy`、`hermes_action.message` 中的 `target` 和 `final_pose`。启动前移、扫描转向走普通接口。
 - `motion_executor.py::_monitor_action` 先读位姿和实时剩余路径。执行中的 MoveTo（`status=1`）再按原规划检查激光，最后判断稳定到位和停滞。日志节流不影响检查。路径在 Action 创建后才可用，取消前可能已经移动。读取异常走取消流程。
-- `_check_known_space_path` 将当前位置接在底盘返回路径前，先查人工墙净空，再对受约束动作调用 `interfaces/geometry.py::measure_unknown_path_length`。只按选点快照，`None` 和地图外都算未知。每次轮询重新累加所有未知段，超过 `max_unknown_path_m + 1e-9` 才拒绝，默认上限 2.0 m。
+- `_check_known_space_path` 将当前位置接在底盘返回路径前，先查人工墙净空，再对受约束动作调用 `interfaces/geometry.py::measure_unknown_path_length`。只按选点快照，`None` 和地图外都算未知，补全格按自由计。每次轮询重新累加所有未知段，超过 `max_unknown_path_m + 1e-9` 才拒绝，默认上限 2.0 m。
 - `grid_intervals` 按格边交点切分路径。沿边时任一侧未知就计一次，仅触格角无长度。忽略不超过 1e-10 格的浮点伪区间，避免误选首个未知入口。墙穿越检查用同一切分规则和初始格网索引，包含负行列号。路径碰到已有墙时取消并报告 `MotionBlockedError`，不新增墙。
 
 ## 人工墙的状态与日志
@@ -144,7 +151,8 @@ cd /home/hri/data_publisher
 
 | 条件 | 取消后的反馈 |
 | --- | --- |
-| 新增障碍持续 3 s | `PathObstacle.wall_at` 沿命中段确定墙法向，朝向受阻一侧。反馈 `MotionBlockedError`（`PATH_BLOCKED`），不重发 |
+| 新增障碍持续 3 s，参考点出发时实测自由 | `PathObstacle.wall_at` 沿命中段确定墙法向，朝向受阻一侧。反馈 `MotionBlockedError`（`PATH_BLOCKED`），不重发 |
+| 新增障碍持续 3 s，参考点出发时为补全格 | `PathObstacle.was_measured_free` 返回假，反馈 `RecoverableMotionError`（`INTERRUPTED`），不建墙、不重发 |
 | 确认消失 / 普通停滞 | 分别报 `ObstacleCleared` / `MotionStalledError`，共用一次重发机会 |
 | 未知路径超限 | 确认终态后按超限规划的 `first_unknown_entry` 建墙，保留 `MotionPathUnknownError` |
 | 取消、终态确认、停稳确认或采集失败，整帧无有效测距，复核超时 | 中止运行，不写墙、不重发 |
@@ -157,7 +165,7 @@ cd /home/hri/data_publisher
 
 `_commit_wall` 记录停止位置、建墙参考点、墙法向和新增格数。`adapter.py::_add_wall` 在组帧锁内叠加已有墙并写入。
 `VirtualWalls.add_permanent_wall` 从参考点沿法向后退 0.15 m，沿法向至少与停稳车身中心相隔 0.60 m，并满足车身净空加两格的下限。墙心在当前图外时返回 `None`，记录跳过原因并保留原动作反馈。已在图内但膨胀后覆盖机器人则报错中止。
-两种墙均从墙心向两侧按半格采样。将当前图原点格心映射到出发图，按行列偏移查 `departure_map.occupancy`，遇未知、占用、任一图外或已有人工墙就停。途中新增的激光占用和净空带不截断墙。写墙和膨胀仍用当前格网。
+两种墙均从墙心向两侧按半格采样。将当前图原点格心映射到出发图，按行列偏移查 `departure_map.measured_free`，遇未知、补全格、占用、任一图外或已有人工墙就停。途中新增的激光占用和净空带不截断墙。写墙和膨胀仍用当前格网。
 同一格网内扩图只换算墙的行列号，激光不能擦除人工墙。`VirtualWalls.apply` 在地图系、分辨率或原点朝向变化时清空墙和净空记录。
 
 ## 执行与退出定位

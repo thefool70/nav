@@ -47,6 +47,8 @@ class HermesLaserScan:
 
     pose: Pose2D
     points: Tuple[Tuple[float, float], ...]
+    # 显式无效的方向隔开相邻射线。若有无效点连角度也未知，本帧不能补缝。
+    invalid_angles: Optional[Tuple[float, ...]]
 
 
 @dataclass(frozen=True)
@@ -128,24 +130,7 @@ class HermesRestClient:
         return parse_explore_map(payload)
 
     def get_laser_scan(self) -> HermesLaserScan:
-        """读取当前激光帧；无效点不代表自由空间，不参与射线清除。"""
-        payload = _require_mapping(self._request_json(
-            "GET", "/api/core/system/v1/laserscan"), "激光帧")
-        robot_pose = _parse_pose(payload.get("pose"), "激光帧位姿")
-        raw_points = payload.get("laser_points")
-        if not isinstance(raw_points, list):
-            raise RuntimeError("Hermes 激光帧缺少 laser_points 数组")
-        points = []
-        for item in raw_points:
-            point = _require_mapping(item, "激光点")
-            if not _boolean_field(point, "valid"):
-                continue
-            distance = _finite_number(point, "distance")
-            angle = _finite_number(point, "angle")
-            if distance <= 0.0:
-                raise RuntimeError("Hermes 有效激光点距离必须为正数")
-            points.append((distance, angle))
-        return HermesLaserScan(robot_pose, tuple(points))
+        return parse_laser_scan(self._request_json("GET", "/api/core/system/v1/laserscan"))
 
     def clear_maps_and_start_mapping(self) -> None:
         """删除底盘全部地图并启用建图；失败时不允许继续导航。"""
@@ -392,6 +377,32 @@ class HermesRestClient:
             raise RuntimeError(
                 f"无法访问 Hermes {self.base_url}{path}：{exc}"
             ) from exc
+
+
+def parse_laser_scan(payload: Any) -> HermesLaserScan:
+    """只把有效测距交给建图和运动监控。无效点只保留角度，不假定距离。"""
+    frame = _require_mapping(payload, "激光帧")
+    pose = _parse_pose(frame.get("pose"), "激光帧位姿")
+    raw_points = frame.get("laser_points")
+    if not isinstance(raw_points, list):
+        raise RuntimeError("Hermes 激光帧缺少 laser_points 数组")
+    points = []
+    invalid_angles = []
+    for item in raw_points:
+        point = _require_mapping(item, "激光点")
+        if not _boolean_field(point, "valid"):
+            angle = point.get("angle")
+            if not is_finite_number(angle):
+                invalid_angles = None
+            elif invalid_angles is not None:
+                invalid_angles.append(float(angle))
+            continue
+        distance = _finite_number(point, "distance")
+        angle = _finite_number(point, "angle")
+        if distance <= 0.0:
+            raise RuntimeError("Hermes 有效激光点距离必须为正数")
+        points.append((distance, angle))
+    return HermesLaserScan(pose, tuple(points), None if invalid_angles is None else tuple(invalid_angles))
 
 
 def parse_explore_map(payload: bytes) -> HermesExploreMap:

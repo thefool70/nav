@@ -74,6 +74,7 @@ def create_chassis(
         request_timeout_s=args.request_timeout_s,
         camera=camera,
         camera_extrinsics_in_robot=_hermes_extrinsics_from_args(args),
+        fill_laser_gaps=args.fill_laser_gaps,
         motion_frame_interval_s=args.motion_frame_interval_s,
         minimum_localization_quality=args.min_localization_quality,
         position_tolerance_m=args.position_tolerance_m,

@@ -55,7 +55,7 @@ class VirtualWalls:
             changed[row][col] = 1.0
         for row, values in changed.items():
             rows[row] = tuple(values)
-        return replace(source, occupancy=tuple(rows), virtual_walls=walls)
+        return replace(source, occupancy=tuple(rows), virtual_walls=walls, inferred_free=source.inferred_free - walls)
 
     def add_permanent_wall(
         self,
@@ -106,8 +106,7 @@ class VirtualWalls:
                 row, col = cell[0] + row_offset, cell[1] + col_offset
                 if not _cell_in_map((row, col), departure_map):
                     break
-                value = departure_map.occupancy[row][col]
-                if value is None or value > 0.5:
+                if not departure_map.measured_free(row, col):
                     break
                 wall_cells.add(cell)
 

@@ -285,7 +285,9 @@ class HermesAdapter:
 
     def _map_loop(self) -> None:
         """首次取得相机视场后独立积累激光图。无相机预检仅检查接口，跳过占用更新。"""
-        laser_map = HermesLaserMap(self.config.camera_extrinsics_in_robot)
+        laser_map = HermesLaserMap(
+            self.config.camera_extrinsics_in_robot, fill_laser_gaps=self.config.fill_laser_gaps,
+        )
         while not self._continuous_frame_stop.is_set():
             with self._map_condition:
                 self._map_condition.wait_for(lambda: (
