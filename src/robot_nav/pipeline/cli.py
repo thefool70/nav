@@ -154,7 +154,7 @@ def _add_navigation_arguments(
     parser.add_argument(
         "--max-unknown-path-m",
         type=_non_negative_float,
-        help="当前剩余路径允许经过未知区的累计长度（米），超过才取消，默认 1.5",
+        help="当前剩余路径允许经过未知区的累计长度（米），超过才取消，默认 2.0",
     )
     parser.add_argument(
         "--run-log",

@@ -11,7 +11,7 @@
     "search_mode": "object",
     "max_cycles": 200,
     "debug_frontier": false,
-    "max_unknown_path_m": 1.5
+    "max_unknown_path_m": 2.0
   },
   "perception": {
     "_comments": {

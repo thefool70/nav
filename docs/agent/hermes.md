@@ -119,7 +119,7 @@ cd /home/hri/data_publisher
 - 目标命中时检查 `stop_requested`。正常轮询可被唤醒，`HermesStopRequested` 退出整条运动命令，`adapter.py::_send_relative_pose` 调用 `stop()`。终态等待和 `_wait_for_stopped_pose` 必须完成，失败向上传播。不要把指令终态当成已确认停稳。
 - `pipeline/navigation_loop.py::_send` 按 `ActionConstraint.REQUIRE_KNOWN_PATH` 传递决策地图和 `reference_pose=frame.pose`。`HermesAdapter._dispatch_pose` 用参考位姿还原世界目标与 yaw，最新位姿用于判断剩余位移。对照 `cycle_decision.result.command.target_world_xy`、`hermes_action.message` 中的 `target` 和 `final_pose`。启动前移、扫描转向走普通接口。
 - `motion_executor.py::_monitor_action` 先读位姿和实时剩余路径。执行中的 MoveTo（`status=1`）再按原规划检查激光，最后判断稳定到位和停滞。日志节流不影响检查。路径在 Action 创建后才可用，取消前可能已经移动。读取异常走取消流程。
-- `_check_known_space_path` 将当前位置接在底盘返回路径前，先查人工墙净空，再对受约束动作调用 `interfaces/geometry.py::measure_unknown_path_length`。只按选点快照，`None` 和地图外都算未知。每次轮询重新累加所有未知段，超过 `max_unknown_path_m + 1e-9` 才拒绝，默认上限 1.5 m。
+- `_check_known_space_path` 将当前位置接在底盘返回路径前，先查人工墙净空，再对受约束动作调用 `interfaces/geometry.py::measure_unknown_path_length`。只按选点快照，`None` 和地图外都算未知。每次轮询重新累加所有未知段，超过 `max_unknown_path_m + 1e-9` 才拒绝，默认上限 2.0 m。
 - `grid_intervals` 按格边交点切分路径。沿边时任一侧未知就计一次，仅触格角无长度。忽略不超过 1e-10 格的浮点伪区间，避免误选首个未知入口。墙穿越检查用同一切分规则和初始格网索引，包含负行列号。路径碰到已有墙时取消并报告 `MotionBlockedError`，不新增墙。
 
 ## 人工墙的状态与日志

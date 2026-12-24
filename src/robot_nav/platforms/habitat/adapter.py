@@ -47,7 +47,7 @@ class HabitatConfig:
     observed_range_m: float = 5.0
     seed: int = 1
     gpu_device_id: int = -1
-    max_unknown_path_m: float = 1.5
+    max_unknown_path_m: float = 2.0
 
 
 class HabitatChassisAdapter:

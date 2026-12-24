@@ -58,7 +58,7 @@ deployment/habitat/run.sh python deployment/habitat/adapter_demo.py \
 - `pipeline/navigation_loop.py::_send` 只对 `REQUIRE_KNOWN_PATH` 动作用决策帧的位姿还原目标、用同帧的地图检查路径。普通扫描转向走 `send_relative_pose`。
 - `_plan_relative_target` 将相对目标投影到 navmesh。水平投影偏差超过 `max(0.25 m, 2 × 分辨率)`、投影无效、无路径或出现 `GreedyFollowerError` 时，按 `RecoverableMotionError` 交给核心处理。
 - `_follow_path` 在生成动作前先调用 `_check_known_space_path`。首步沿用该结果，后续每步执行前按当前位置重算到实际目标的 navmesh 折线。用固定的决策地图调用 `interfaces/geometry.py::measure_unknown_path_length`，累计未知和地图外长度。途中新公开的区域不能放宽本次约束。
-- 超过 `navigation.max_unknown_path_m`（默认 1.5 m，容差 1e-9 m）时，下一步尚未执行。`pipeline/navigation_loop.py::_execute_action` 把 `MotionPathUnknownError` 转成 `PATH_UNKNOWN`。恢复后对照 `cycle_result.details` 的 `unknown_path_length_m`、`unknown_path_limit_m` 和 `checked_path_length_m`。
+- 超过 `navigation.max_unknown_path_m`（默认 2.0 m，容差 1e-9 m）时，下一步尚未执行。`pipeline/navigation_loop.py::_execute_action` 把 `MotionPathUnknownError` 转成 `PATH_UNKNOWN`。恢复后对照 `cycle_result.details` 的 `unknown_path_length_m`、`unknown_path_limit_m` 和 `checked_path_length_m`。
 - `_follow_path` 通过 GreedyGeodesicFollower 生成离散动作，实际轨迹可偏离折线。结束跟随后单独执行 `_turn_to_world_yaw`，容差为左右实际转向步长中较小值的一半，步长查 `agent_config.action_space`。
 
 ## 原生 Linux NVIDIA 服务器
