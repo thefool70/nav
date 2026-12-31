@@ -11,8 +11,8 @@
 | --- | --- |
 | SSH | 开发机 Windows 使用 `slamtec-base`。用 `ssh -G slamtec-base` 核对实际主机和用户，隧道脚本另查 `ROBOT_NAV_ONBOARD_HOST` |
 | 运行副本 | `/home/hri/nav`。按文件部署，未包含 `.git`。本地未提交的工作区也可能是部署来源，不能只比较 HEAD |
-| 部署记录 | `deployment-revision.txt` 记录基线、源码清单摘要与备份位置。`deployment-hashes.json` 是部署时的路径 → SHA-256，包含本机配置。两者都不能代替重读文件 |
-| 原始代码备份 | `/home/hri/nav-backup/nav-old.tar.gz` 和 `SHA256SUMS`。在备份目录用 `sha256sum -c SHA256SUMS` 检查。归档含旧版 `config.json`，不含完整虚拟环境和模型 |
+| 部署记录 | `deployment-hashes.json` 仅记录 Git 版本中每个文件的 SHA-256。提交号、源码清单摘要、本机配置和权重的校验值另见 `deployment-revision.txt`。核对时重新读取实际文件 |
+| 回退备份 | 备份目录见 `deployment-revision.txt`。R5 升级前的 `nav.tar` 包含原源码、部署记录、随车配置和 R3 权重，不含虚拟环境。先在备份目录用 `sha256sum -c SHA256SUMS` 核对，恢复时保留后续调整的标定 |
 | 导航解释器 | `/home/hri/nav/.venv/bin/python`。`.venv/pyvenv.cfg` 指向 `/home/hri/miniconda3/envs/robot-nav/bin`，`.venv/lib/python3.11/site-packages/__editable__.robot_nav-0.1.0.pth` 指向 `/home/hri/nav/src` |
 | D435i 发布器 | `/home/hri/data_publisher/rgbd_pose_publisher.py`，可用解释器 `/home/hri/miniconda3/envs/map1/bin/python`。需要 pyrealsense2、numpy、pyzmq、msgpack、scipy。导航环境与发布器环境分别排查 |
 | 模型与设备数据 | 部署时保留 `data/`、`configs/*.local.json` 和独立发布器。另核对 `perception.vision_model_dir` 下的[任务所需权重](../hermes.md#视觉推理环境)，默认 `data/models/`。推理排错见 [perception.md](perception.md) |

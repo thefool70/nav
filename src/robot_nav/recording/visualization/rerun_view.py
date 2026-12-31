@@ -410,7 +410,7 @@ class RerunVisualizer:
         """显示历史画面定位结果，不沿用上一条运动命令。"""
         event = self._object_progress
         phase = "localizing_object"
-        method = event.get("target_source", "Hot62 R3")
+        method = event.get("target_source", "Hot62")
         stage = "finished" if event["event"] == "object_localized" else "starting"
         elapsed = event.get("duration_s", 0.0)
         pose = event["robot_pose"]
@@ -850,7 +850,7 @@ def _send_default_blueprint(
     )
     sidebar = rrb.Vertical(
         rrb.Tabs(
-            rrb.Spatial2DView(origin="/observations/focus", name="Hot62 R3 detections"),
+            rrb.Spatial2DView(origin="/observations/focus", name="Hot62 detections"),
             rrb.Spatial2DView(origin="/camera/rgb", name="Live camera"),
             active_tab=0,
         ),

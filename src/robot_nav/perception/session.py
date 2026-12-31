@@ -74,7 +74,8 @@ class SemanticPerception:
         try:
             selection = self._model.initialize()
             self._emit({"event": "vision_model_selected", **selection})
-            print(f"Hot62 R3 检测阈值 {object_config.confidence:g}，视频上限 {object_config.frequency_hz:g} Hz，"
+            cutoff = "逐类" if object_config.confidence is None else f"{object_config.confidence:g}"
+            print(f"{selection['version']} 检测阈值 {cutoff}，视频上限 {object_config.frequency_hz:g} Hz，"
                   f"模型目录 {object_config.model_dir}，日志 {self._model.log_path}", flush=True)
             self._worker = threading.Thread(target=self._run_worker, name="vision-detection", daemon=True)
             self._worker.start()
@@ -176,7 +177,7 @@ class SemanticPerception:
             "clue_id": clue.clue_id, "job_id": clue.job_id,
             "class_text": clue.class_text,
             "source": "object_snapshot",
-            "detector_source": "hot62_r3",
+            "detector_source": "hot62_r5",
             "confidence": observation.confidence,
             "robot_pose": asdict(frame.pose),
             "map_timestamp_s": frame.timestamp_s,
@@ -352,7 +353,7 @@ class SemanticPerception:
 
 def _detection_details(item: Optional[TargetObservation]) -> Mapping[str, Any]:
     """将原始候选或融合后的目标转成统一记录。"""
-    return {"found": item is not None, "source": "hot62_r3",
+    return {"found": item is not None, "source": "hot62_r5",
             "bbox_norm": item.bbox_norm if item else None,
             "class_text": item.class_text if item else "",
             "confidence": item.confidence if item else 0.0}

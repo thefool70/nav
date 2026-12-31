@@ -17,7 +17,7 @@
         <mxCell id="title" value="语义导航 · 核心算法" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=35;fontColor=#233b54;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="60" y="25" width="1400" height="55" />
         </mxCell>
-        <mxCell id="subtitle" value="Hot62 R3 用同一路视频识别物体和场景。找物体要定位并停靠，找场景只需看见目标场景并确认停车。" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=19;fontColor=#62758b;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="subtitle" value="Hot62 R5 用同一路视频识别物体和场景。找物体要定位并停靠，找场景只需看见目标场景并确认停车。" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=19;fontColor=#62758b;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="63" y="90" width="1630" height="35" />
         </mxCell>
         <mxCell id="h1" value="01  探索主线" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=21;fontColor=#385d88;fontStyle=1;" vertex="1" parent="1">
@@ -70,7 +70,7 @@
         <mxCell id="queue" value="&lt;b style=&quot;font-size:23px&quot;&gt;连续 RGB-D 视频&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;取最新一帧，默认上限 10 Hz&lt;br&gt;保留同帧深度、位姿和标定&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#f2edfc;strokeColor=#b4a0d3;strokeWidth=1.5;fontColor=#654d8a;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="460" y="595" width="280" height="125" />
         </mxCell>
-        <mxCell id="detector" value="&lt;b style=&quot;font-size:23px&quot;&gt;R3 多帧融合&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;同一视角最近 5 个已推理帧&lt;br&gt;同一物体至少 2 帧，场景 3 帧&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#f2edfc;strokeColor=#b4a0d3;strokeWidth=1.5;fontColor=#654d8a;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
+        <mxCell id="detector" value="&lt;b style=&quot;font-size:23px&quot;&gt;推理后做多帧确认&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;同一视角最近 5 个已推理帧&lt;br&gt;同一物体至少 2 帧，场景 3 帧&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#f2edfc;strokeColor=#b4a0d3;strokeWidth=1.5;fontColor=#654d8a;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="805" y="595" width="260" height="125" />
         </mxCell>
         <mxCell id="result" value="&lt;b style=&quot;font-size:23px&quot;&gt;按搜索任务处理&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;物体线索按视角和实例去重&lt;br&gt;场景达标时保留确认帧和位姿&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;rounded=1;arcSize=14;fillColor=#f2edfc;strokeColor=#b4a0d3;strokeWidth=1.5;fontColor=#654d8a;align=center;verticalAlign=middle;spacing=13;" vertex="1" parent="1">
@@ -85,7 +85,7 @@
         <mxCell id="detection_result" value="" source="detector" target="result" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;arcSize=15;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#9374b5;fontColor=#9374b5;fontFamily=Microsoft YaHei;fontSize=15;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;dashed=1;">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="no_wait" value="每个送检帧只推理一次&lt;br&gt;同时输出物体框和场景" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=18;fontColor=#715395;fontStyle=1;" vertex="1" parent="1">
+        <mxCell id="no_wait" value="R5 每帧同时输出&lt;br&gt;物体框和场景标签" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=18;fontColor=#715395;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1450" y="610" width="255" height="75" />
         </mxCell>
         <mxCell id="coverage_note" value="扫描时，若未确认目标场景也没有可用物体线索，等满同一视角 5 帧登记覆盖。超时则重选视角。" style="html=1;whiteSpace=wrap;fontFamily=Microsoft YaHei;text;align=left;verticalAlign=middle;fontSize=16;fontColor=#62758b;fontStyle=0;" vertex="1" parent="1">

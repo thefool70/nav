@@ -33,7 +33,7 @@ FIELDS = {
 NULLABLE = {
     "target", "scene", "camera_serial", "camera_height_m", "camera_forward_m",
     "camera_left_m", "camera_yaw_deg", "camera_pitch_down_deg", "camera_roll_deg",
-    "object_class", "object_python", "rerun_save", "run_log",
+    "object_class", "object_python", "detection_confidence", "rerun_save", "run_log",
 }
 PATHS = {
     "scene", "camera_calibration", "vision_model_dir",

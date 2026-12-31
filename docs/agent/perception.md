@@ -15,12 +15,12 @@ JSONL 只保留结构化检测结果，原图、检测框和场景命中记录�
 ## 加载失败、推理卡住或类别错误
 
 - 推理解释器看 `object_python`。`pipeline/cli.py::_default_object_python` 先找当前环境同级和 `~/micromamba/envs/` 下的 `robot-nav`，再用当前解释器。推理环境核对 Python 3.11、PyTorch 2.5.1、torchvision 0.20.1、NumPy 和 Pillow。`object_device` 与仿真渲染设备独立。
-- `--vision-model-dir` 默认为 `data/models/`。`hot62_r3_at200_best_ema_23.pth` 来自七卡机 `runs/hot62_r3/at200/checkpoints/best.pth`，加载 `ema.module`，训练日志从 0 计数，epoch 22 对应第 23 轮。
-- 两种任务始终加载 `hot62_r3_at200_scene14.pth`，对应七卡机 `runs/hot62_r3_scene14/`。启动前检查文件 SHA-256 和包内 `detector_sha256`，再加载 `head` 与 `calibration`。更换检测权重后需重新提取特征、训练场景头并校准。
-- `vision/engine/deim/deim.py::DEIM.forward` 返回检测结果和当帧特征。场景头按顺序拼接归一化前的 CLS、主干后两层与编码器末层的空间均值，共 1056 维。每个视频帧只调用一次 `VisionProcess.infer`，扫描读取已有预测。
+- `--vision-model-dir` 默认为 `data/models/`。`vision/model.py::_weights` 校验 `hot62_r5.pth` 的 SHA-256、版本、类别顺序、输入尺寸和两套逐类阈值。物体和场景权重在同一文件内。部署时从模型服务器项目目录的 `current/models/` 单独同步权重，与源码中的 `SHA256` 核对。
+- `VisionModel.score_frame` 把 RGB 拉伸到 800×800。`vision/engine/deim/deim.py::DEIM.forward` 返回框、CLS、特征金字塔、编码特征和图块。每个送检帧只走一次整图主干。物体候选裁图复用同一主干的 DINO 权重，场景头直接复用整图特征。
+- 每个送检帧只调用一次 `VisionProcess.infer`，扫描读取已有预测。场景全图分支将 CLS 和三层空间均值组成的 1056 维向量与 1536 维图块统计拼接，再结合 5×5 布局特征。
 - `perception/models/vision_process.py` 管理子进程和通信管道。子进程重设 `PYTHONPATH` 并移除 `LD_PRELOAD`、`LD_LIBRARY_PATH`、`PYTHONHOME`。卡住时查 `vision_worker.py` 每 20 s 写入的栈，`object_timeout_s` 默认 120 s，涵盖传图和推理。
-- `perception/models/vision/model.py` 对 RGB 拉伸到 640×640，每帧共享主干。类别下标 0–61 对应 H01–H62，定位用原图归一化 `xyxy` 框。查 `_target_boxes` 的同类 NMS（0.65）、H49/H50 与 H21/H35 定向 NMS（0.75）、任务类别和 `--detection-confidence`（默认 0.40）。非镜子物体框面积至少 95% 落在置信度 ≥ 0.75 的镜子框内时跳过。
-- `SceneHead` 用温度校准后的最高类别概率作为 `raw_scene_confidence`。视野不足、范围外、类别模糊或最高分低于 `--scene-confidence`（默认 0.60）时，`raw_scene_label` 为 U00。该帧仍进入窗口，分数属于候选类别。调低门槛不会解除模型拒识。`vision_model_selected` 中 `confidence` 对应物体，`scene_confidence` 对应场景。
+- 物体查 `vision/objects.py::_proposals` 去重和镜像排除、`regions.py` 的区域特征、`ObjectHead` 的重打分与框修正，再查 `VisionModel.select`。框坐标是原图归一化 `xyxy`。候选分数下限 0.028。`vision_model_selected.thresholds` 保存任务使用的阈值，`confidence` 为 `null` 时沿用模型逐类设置。
+- 场景查 `vision/scene.py::SceneHead`。全图特征与 5×5 布局共同给出 14 类分数和视野、范围、混合三项判断。`raw_scene_confidence` 是温度校准后的最高类别概率。若视野不足、超出范围、类别含混或分数低于 `--scene-confidence`（默认 0.60），`raw_scene_label` 为 U00。这一帧占用窗口位置但不投票。
 
 ## 跨帧判断
 

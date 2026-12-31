@@ -20,10 +20,10 @@ class DEIM(nn.Module):
         self.encoder = encoder
 
     def forward(self, x):
-        pyramid, cls = self.backbone(x)
+        pyramid, cls, patches = self.backbone(x)
         encoded = self.encoder(pyramid)
-        # The scene head reads the same frame's features without a second backbone pass.
-        return self.decoder(encoded), (cls, pyramid[-2], pyramid[-1], encoded[-1])
+        # The region and scene heads reuse the same full-frame features.
+        return self.decoder(encoded), (cls, pyramid, encoded, patches)
 
     def deploy(self, ):
         self.eval()

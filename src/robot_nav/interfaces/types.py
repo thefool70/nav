@@ -150,7 +150,7 @@ class TargetSearchGoal:
 
     target_text: str
     search_mode: SearchMode = SearchMode.OBJECT
-    # Hot62 R3 的规范类别名。物体任务为指定类别，场景任务为相关物体清单。
+    # Hot62 的规范类别名。物体任务为指定类别，场景任务为相关物体清单。
     object_classes: Tuple[str, ...] = ()
     # 一个场景目标可接受多个标签，例如卫生间对应 R05 和 R06。物体任务为空。
     scene_ids: Tuple[str, ...] = ()
@@ -158,7 +158,7 @@ class TargetSearchGoal:
 
 @dataclass(frozen=True)
 class TargetObservation:
-    """Hot62 R3 检出的物体。归一化 xyxy 框对应拍摄时的原图。"""
+    """Hot62 检出的物体。归一化 xyxy 框对应拍摄时的原图。"""
 
     bbox_norm: Tuple[float, float, float, float]
     class_text: str
@@ -209,7 +209,7 @@ class ObjectApproachState:
 
 @dataclass(frozen=True)
 class ObservationView:
-    """实际采集的水平视角。进入 observed_views 后才代表 Hot62 R3 已完成检测。
+    """实际采集的水平视角。进入 observed_views 后才代表 Hot62 已完成检测。
 
     map_visible_world_xy 保存地图视线可见点，用于原地复用覆盖。
     visible_world_xy 再剔除无法用深度确认可见的点，用于跨位置复用。坐标单位米。

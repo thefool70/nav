@@ -26,7 +26,7 @@ class VisionConfig:
     model_dir: Path
     timeout_s: float
     frequency_hz: float
-    confidence: float
+    confidence: float | None
     scene_confidence: float
 
 
@@ -60,7 +60,7 @@ class VisionProcess:
         return self._request({"initialize": True})["selection"]
 
     def infer(self, image: BufferedImage) -> Tuple[Tuple[TargetObservation, ...], ScenePrediction]:
-        """物体与场景始终共享一次主干推理。"""
+        """物体与场景共用整帧特征，返回本次任务相关的框和场景结果。"""
         result = self._request(
             {"width_px": image.width_px, "height_px": image.height_px}, rgb_bytes=image.rgb_bytes,
         )

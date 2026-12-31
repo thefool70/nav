@@ -68,13 +68,13 @@ Habitat 示例 `apartment_1.glb` 缺少 `.scn` 或 `info_semantic.json` 的警�
 - `perception_trace.py` 的 C 为决策回调次数，Video 编号为推理计数。跨 JSONL 与 RRD 用
   `frame_count`、拍摄时间、J、线索 ID 或动作 ID 关联。
 
-## 按 Hot62 R3 检测任务和场景发现回放
+## 按 Hot62 R5 检测任务和场景发现回放
 
 | 要查的内容 | RRD 实体 | 读法 |
 |---|---|---|
 | 实时视频与最近记录 | `model/perception/summary` | 两种任务都在 Debug → Perception 顶部比较 Latest frame 与 Fused。Video 编号对应 `vision_frame.frame_count`。下方最近 8 个 J 显示来源、帧号、物体、场景和导航接收情况 |
 | 视频线索与扫描覆盖 | `model/hot62/jobs/J000001` | 仅 `completed` 创建 J。`source=scan` 记录已检查的方向，显示 coverage，即使检出物体也不再次生成线索。`source=video` 是已接纳的命中，待接收时显示 pending，接收后显示周期 C 和是否生成线索 |
-| 检测画面 | `world/observations/J000001/V1`、`observations/focus` | `V1/rgb` 保存 `completed.representative` 对应的原图。Hot62 R3 detections 在该图上显示任务的 `detection`。视频线索使用接纳的物体框，可能与同帧最高分的已处理物体不同 |
+| 检测画面 | `world/observations/J000001/V1`、`observations/focus` | `V1/rgb` 保存 `completed.representative` 对应的原图。Hot62 detections 在该图上显示任务的 `detection`。视频线索使用接纳的物体框，可能与同帧最高分的已处理物体不同 |
 | 定位用的框 | `model/hot62/localization` | Localization box 在拍摄原图上画出用于定位的检测框。对照 `object_localized` 的任务 ID、拍摄时间、`target_source` 和 `target_world_xy`，出现框不代表已得到坐标 |
 | 首次发现场景 | `model/scene/found` | `scene_found` 只记录一次。点击 Perception 顶部的“查看命中帧”核对该窗口末帧、票数、地图系和时间。车身位置和相机朝向对应拍摄时刻，不能据此推断场景中心或最终停车位置 |
 

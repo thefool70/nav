@@ -1,4 +1,4 @@
-"""World 中的 Hot62 R3 拍摄位置、检测结果和线索处理进度。"""
+"""World 中的 Hot62 拍摄位置、检测结果和线索处理进度。"""
 
 from __future__ import annotations
 
@@ -200,7 +200,7 @@ class SemanticWorldNodes:
 
     def _index_text(self, nodes):
         lines = [f"**{len(nodes)} captures**", "",
-                 "| Capture | Source | State | Hot62 R3 | Image |", "| --- | --- | --- | --- | --- |"]
+                 "| Capture | Source | State | Hot62 | Image |", "| --- | --- | --- | --- | --- |"]
         rows = sorted(nodes.items(), key=lambda item: (item[0] != self._focus, -item[1]["timestamp_s"]))
         for key, node in rows:
             state = f"**{node['state']}**" if key == self._focus else node["state"]

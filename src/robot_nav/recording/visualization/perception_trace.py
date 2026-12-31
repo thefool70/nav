@@ -1,4 +1,4 @@
-"""Rerun 的 Hot62 R3 任务索引与场景发现摘要。图像只存入录制流。"""
+"""Rerun 的 Hot62 任务索引与场景发现摘要。图像只存入录制流。"""
 
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ class PerceptionTrace:
             self._jobs_summary = self._jobs_text()
         else:
             self._video_summary = _video_text(video_frame)
-        return f"# Hot62 R3 detections\n\n{self._scene_summary}{self._video_summary}\n\n{self._jobs_summary}"
+        return f"# Hot62 detections\n\n{self._scene_summary}{self._video_summary}\n\n{self._jobs_summary}"
 
     def _jobs_text(self) -> str:
         lines = [self.current_usage, "",

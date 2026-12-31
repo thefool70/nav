@@ -46,7 +46,7 @@ def motion_status_text(
         ),
     ]
     headings = result.state.scan_headings_world_rad
-    lines.append(f"Hot62 R3 pending={result.state.pending_semantic_jobs}")
+    lines.append(f"Hot62 pending={result.state.pending_semantic_jobs}")
     if result.state.active_target_clue is not None:
         lines.append(f"target clue: {result.state.active_target_clue.clue_id}")
     approach = result.state.object_approach
@@ -229,7 +229,7 @@ def _scan_status_lines(result):
     details = result.debug.details
     if "vision_video_frames" in details:
         lines.append(
-            f"Hot62 R3 frames={details['vision_video_frames']}, "
+            f"Hot62 frames={details['vision_video_frames']}, "
             f"snapshots={details['semantic_snapshot_count']}, "
             f"waiting clues={details['semantic_clues_waiting']}"
         )

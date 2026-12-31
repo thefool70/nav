@@ -83,7 +83,7 @@ python -m robot_nav hermes --search-mode scene --target "洗手间" \
 | `--no-rerun` | 只保留 JSONL 等运行日志，不录制 RRD |
 
 在 **World** 看地图与路径，在 **Map details** 看前沿和选点，在 **Motion details** 看动作反馈。
-在 **Debug → Perception** 对比实时视频的单帧和融合结果，在 **Hot62 R3 detections** 查看检测框，在 **Localization box** 核对定位区域。场景任务在 **Perception** 顶部查看命中画面、位置和方向。
+在 **Debug → Perception** 对比实时视频的单帧和融合结果，在 **Hot62 detections** 查看检测框，在 **Localization box** 核对定位区域。场景任务在 **Perception** 顶部查看命中画面、位置和方向。
 底图中灰色为未知，白色为实测自由，浅青色为补全的自由格，黑色为障碍，浅棕为车身净空带，洋红为人工墙。
 正式搜索退出码 0 表示找到目标，3 表示保底停止且未完成，1 表示失败或达到决策周期上限。
 
@@ -130,21 +130,11 @@ SSH 断线时先确认底盘状态和远端进程，不能凭终端断开判断�
 python -m pip install torch==2.5.1 torchvision==0.20.1 'numpy>=1.24,<2' Pillow
 ```
 
-权重不随 Git 分发。两种任务都需要 Hot62 R3（at200，第 23 轮）的检测权重。
+两种任务共用 `data/models/hot62_r5.pth`。这份文件包含物体检测、场景识别和校准参数，Git 不跟踪。在另一台机器上运行时，需同步更新源码和权重。
 
-```text
-data/models/hot62_r3_at200_best_ema_23.pth
-```
-
-两种任务都要加载同目录下的 R3 场景头，文件内含配套的校准参数。只读预检跳过模型加载。
-
-```text
-data/models/hot62_r3_at200_scene14.pth
-```
-
-权重放在其他位置时用 `--vision-model-dir` 指定权重所在目录。启动时校验两份权重的 SHA-256 并预热模型，失败会在创建设备前退出。
+若权重放在其他位置，用 `--vision-model-dir` 指定所在目录。正式启动先检查 SHA-256 和类别顺序，再预热模型。失败时会在创建设备前退出。只读预检跳过模型加载。
 `--object-device` 默认 `cuda`。视频取最新帧，`--detection-frequency-hz` 默认上限 10 Hz。
-两种搜索模式都先按单帧分数筛选，再做多帧确认。物体用 `--detection-confidence`（默认 0.40），场景用 `--scene-confidence`（默认 0.60）。
+两种搜索模式都先按单帧分数筛选，再做多帧确认。配置中的 `detection_confidence` 默认为 `null`，采用权重中的逐类阈值。显式传入 `--detection-confidence` 会把所有任务物体改为同一阈值。场景最低置信度由 `--scene-confidence` 指定，默认 0.60，视野不足时模型仍会拒识。
 
 ### 相机安装外参
 

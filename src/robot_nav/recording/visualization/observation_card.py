@@ -1,4 +1,4 @@
-"""展示 Hot62 R3 拍摄时的 RGB、检测框、场景与拍摄位置。"""
+"""展示 Hot62 拍摄时的 RGB、检测框、场景与拍摄位置。"""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def render_observation_card(node, color, font):
         )
     pose = node["pose"]
     details = [
-        f"Hot62 R3  {detection_text(job)}",
+        f"Hot62  {detection_text(job)}",
         f"Scene  {job['scene_label'] if fallback_font else scene_text(job)}",
         f"({pose['x_m']:.2f}, {pose['y_m']:.2f}) m  /  {math.degrees(node['heading']):.0f} deg",
         f"Navigation  {node['navigation']}",
