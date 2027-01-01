@@ -75,7 +75,7 @@ def _build_run_logger(args: argparse.Namespace) -> NavigationRunLogger:
     """两种环境均记录导航、语义队列与执行反馈。"""
     path = Path(args.run_log) if args.run_log else default_run_log_path(args.adapter)
     logger = NavigationRunLogger(path)
-    configuration = dict(vars(args), perception="hot62_r5", rerun_enabled=not args.no_rerun)
+    configuration = dict(vars(args), perception="hot62_r6", rerun_enabled=not args.no_rerun)
     try:
         logger.log_run_start(
             adapter_name=args.adapter, target_text=args.target,

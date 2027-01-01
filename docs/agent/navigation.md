@@ -116,4 +116,4 @@
 - `pipeline/navigation_loop.py::run_navigation` 区分日志周期 `cycle` 与决策次数。`run_navigation_cycle` 返回的 `requested_scan` 为真时，立即进入等待也会占用一次额度。
   `ok + waiting_for_semantics` 的纯等待不计数，每次 `wait_for_result` 最多等 1 秒。`pending_count` 计入所有仍持有定位快照的线索。
 - `run_end.return_code` 为 0 表示搜索完成，3 表示保底停止，1 需区分 `explore.exhausted`、输入错误、`missing_data`、周期上限或 `run_error`。
-  Hot62 R5 的推理故障由检测线程传给运行循环，中止导航。
+  Hot62 R6 的推理故障由检测线程传给运行循环，中止导航。

@@ -177,7 +177,7 @@ class SemanticPerception:
             "clue_id": clue.clue_id, "job_id": clue.job_id,
             "class_text": clue.class_text,
             "source": "object_snapshot",
-            "detector_source": "hot62_r5",
+            "detector_source": "hot62_r6",
             "confidence": observation.confidence,
             "robot_pose": asdict(frame.pose),
             "map_timestamp_s": frame.timestamp_s,
@@ -353,7 +353,7 @@ class SemanticPerception:
 
 def _detection_details(item: Optional[TargetObservation]) -> Mapping[str, Any]:
     """将原始候选或融合后的目标转成统一记录。"""
-    return {"found": item is not None, "source": "hot62_r5",
+    return {"found": item is not None, "source": "hot62_r6",
             "bbox_norm": item.bbox_norm if item else None,
             "class_text": item.class_text if item else "",
             "confidence": item.confidence if item else 0.0}

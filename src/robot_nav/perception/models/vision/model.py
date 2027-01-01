@@ -1,4 +1,4 @@
-"""Hot62 R5。一个权重文件同时提供物体框、场景标签和逐类阈值。"""
+"""Hot62 R6。一个权重文件同时提供物体框、场景标签和逐类阈值。"""
 
 from __future__ import annotations
 
@@ -19,9 +19,10 @@ from .regions import normalize
 from .scene import SceneHead
 
 
-WEIGHTS = "hot62_r5.pth"
-SHA256 = "5cb6bdaa8cd22f868c41e97bdff4ee6adc56c23b9f979cc8b80aea41e22bf248"
+WEIGHTS = "hot62_r6.pth"
+SHA256 = "4c85cedcea005282526b8f813d7655122bcd726a2c61af23ed1f5721c7917d8e"
 SIZE = 800
+SECOND_SIZE = 960
 
 
 class VisionModel:
@@ -49,7 +50,7 @@ class VisionModel:
             "model_dir": str(model_dir), "device": str(self.device), "classes": classes,
             "confidence": confidence, "scene_confidence": scene_confidence,
             "thresholds": {name: self.thresholds[i] for i, name in enumerate(OBJECT_NAMES) if name in self.classes},
-            "version": "Hot62 R5", "detector": WEIGHTS, "sha256": SHA256,
+            "version": "Hot62 R6", "detector": WEIGHTS, "sha256": SHA256,
         }
 
     def infer(self, image: Image.Image) -> dict:
@@ -61,14 +62,21 @@ class VisionModel:
     def score_frame(self, image: Image.Image):
         """保留逐类阈值前的候选和场景分数，供导航与离线评测共用。"""
         rgb = image if image.mode == "RGB" else image.convert("RGB")
-        frame = rgb.resize((SIZE, SIZE), Image.Resampling.BILINEAR)
+        output, features = self._view(rgb, SIZE)
+        reverse, reflected = self._view(rgb, SECOND_SIZE, mirror=True)
+        logits = self.scene(output, features, reverse, reflected)
+        _, _, encoded, patches = features
+        scored = self.objects(rgb, output, reverse, patches, encoded, self.detector.backbone.dinov3)
+        return scored, logits
+
+    def _view(self, rgb, side, mirror=False):
+        """两次观察使用同一个检测器。翻转视图的物体框在匹配前转换回原图坐标。"""
+        frame = rgb.resize((side, side), Image.Resampling.BILINEAR)
+        if mirror:
+            frame = frame.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         batch = normalize(pil_to_tensor(frame)[None], self.device)
         with torch.autocast("cuda", dtype=torch.float16, enabled=self.device.type == "cuda"):
-            output, features = self.detector(batch)
-        cls, pyramid, encoded, patches = features
-        logits = self.scene(cls, pyramid, encoded, patches)
-        scored = self.objects(rgb, output, patches, encoded, self.detector.backbone.dinov3)
-        return scored, logits
+            return self.detector(batch)
 
     def select(self, scored, thresholds):
         return [
@@ -88,9 +96,9 @@ def _weights(path: Path):
         stream.seek(0)
         weights = torch.load(stream, map_location="cpu", weights_only=True)
     config = weights["config"]
-    if weights["format"] != "hot62-r5" or config["classes"] != list(OBJECT_NAMES):
-        raise ValueError("视觉权重的版本或类别顺序与 Hot62 R5 不符")
-    if config["input_size"] != SIZE or config["score_floor"] != SCORE_FLOOR:
+    if weights["format"] != "hot62-r6" or config["classes"] != list(OBJECT_NAMES):
+        raise ValueError("视觉权重的版本或类别顺序与 Hot62 R6 不符")
+    if (config["input_size"], config["second_size"], config["score_floor"]) != (SIZE, SECOND_SIZE, SCORE_FLOOR):
         raise ValueError("输入尺寸或候选分数下限与权重不符")
     for name in ("thresholds", "review_thresholds"):
         cuts = config[name]

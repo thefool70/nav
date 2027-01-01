@@ -68,7 +68,7 @@ Habitat 示例 `apartment_1.glb` 缺少 `.scn` 或 `info_semantic.json` 的警�
 - `perception_trace.py` 的 C 为决策回调次数，Video 编号为推理计数。跨 JSONL 与 RRD 用
   `frame_count`、拍摄时间、J、线索 ID 或动作 ID 关联。
 
-## 按 Hot62 R5 检测任务和场景发现回放
+## 按 Hot62 R6 检测任务和场景发现回放
 
 | 要查的内容 | RRD 实体 | 读法 |
 |---|---|---|

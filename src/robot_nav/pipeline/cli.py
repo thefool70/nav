@@ -180,7 +180,7 @@ def _add_navigation_arguments(
         help="视觉模型推理解释器，默认复用 robot-nav 环境",
     )
     parser.add_argument("--object-device", help="视觉模型推理设备，默认 cuda")
-    parser.add_argument("--vision-model-dir", type=Path, help="Hot62 R5 统一权重所在目录")
+    parser.add_argument("--vision-model-dir", type=Path, help="Hot62 R6 统一权重所在目录")
     parser.add_argument("--detection-confidence", type=_probability, help="用统一数值覆盖物体逐类阈值，默认采用权重中的逐类设置")
     parser.add_argument("--scene-confidence", type=_probability, help="场景分类最低置信度，默认 0.60")
     parser.add_argument("--detection-frequency-hz", type=_positive_float,

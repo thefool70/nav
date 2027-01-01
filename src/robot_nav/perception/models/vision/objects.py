@@ -1,4 +1,4 @@
-"""Hot62 单帧物体检测。用整张图中的所有候选判断重复、遮挡和类别冲突。"""
+"""Hot62 R6 物体检测。合并同一帧两种视图的候选，再根据区域外观和画面上下文逐类打分。"""
 
 import numpy as np
 import torch
@@ -25,12 +25,12 @@ class ObjectHead(nn.Module):
         self.calibration = np.asarray(rules["calibration"], dtype=np.float64)
         self.mix = np.asarray(rules["mix"], dtype=np.float64)
         self.strength = np.asarray(rules["box_strength"], dtype=np.float32)
-        self.recovery = np.full(62, -np.inf)
-        for category, bias in rules["recovery"].items():
-            self.recovery[int(category) - 1] = bias
+        count = len(OBJECT_NAMES)
+        if self.calibration.shape != (38,) or self.mix.shape != (count, 21) or self.strength.shape != (count,):
+            raise ValueError("视觉权重中的区域打分参数与类别表不匹配")
 
-    def forward(self, image, output, patches, encoded, visual):
-        labels, scores, boxes, rivals = _proposals(output)
+    def forward(self, image, output, reverse, patches, encoded, visual):
+        labels, scores, boxes, rivals, agreement = _pair_proposals(output, reverse)
         if not len(labels):
             return []
         context = _context(labels, scores, boxes, rivals, image.size)
@@ -39,38 +39,30 @@ class ObjectHead(nn.Module):
         regions = torch.as_tensor(np.column_stack([np.zeros(len(boxes)), boxes]), device=device, dtype=torch.float32)
         features = region_features(image, boxes, regions, patches, encoded, visual)
         evidence, appearance = self.region(features, classes)
-        values = np.column_stack([context, evidence.cpu().numpy()])
-
-        logits, extra_labels, extra_logits = self._scores(values, classes, appearance)
+        values = torch.cat([torch.as_tensor(context, device=device), evidence], dim=1)
+        logits = self._scores(values, classes, appearance, labels, agreement)
         adjusted = self._adjust_boxes(boxes, scores, regions, classes, patches[-1], encoded)
-        # 只给有开发集证据的易混类别补回候选。新类别沿用原框，不能套用原类别的边界偏移。
-        recover = np.isfinite(self.recovery[extra_labels - 1])
-        labels = np.concatenate([labels, extra_labels[recover]])
-        boxes = np.concatenate([adjusted, boxes[recover]])
-        logits = np.concatenate([logits, extra_logits[recover]])
-        return _suppress(labels, boxes, logits)
+        return _suppress(labels, adjusted, logits)
 
-    def _scores(self, values, classes, appearance):
-        category = classes.cpu().numpy() - 1
-        x = torch.as_tensor(values, device=classes.device, dtype=torch.float32)
-        quality = self.quality(x, appearance, classes).cpu().numpy()
-        by_class = self.alternate(x, appearance, classes)
-        own = by_class.gather(1, (classes - 1)[:, None]).flatten().cpu().numpy()
-        by_class.scatter_(1, (classes - 1)[:, None], -100)
-        second, index = by_class.max(dim=1)
-        other = index.cpu().numpy()
-        bias = self.recovery[other]
-
-        # 分值均在 logit 空间合并。第 0 列为检测器分数，第 21 列起为区域证据。
-        margin, roi_quality = values[:, 21], values[:, 24]
-        linear = (values @ self.calibration[:-1] + self.calibration[-1]).clip(-18.420680734, 18.420680734)
-        base = (0.61 * linear + 0.63 * values[:, 0] + 0.16 * margin).clip(-11, 9)
-        components = np.column_stack([base, values[:, 0], roi_quality, quality])
-        weights = self.mix[category]
-        first = (components * weights[:, :4]).sum(1).clip(-11, 9)
-        rate = weights[:, 4]
-        logits = ((1 - rate) * first + rate * own).clip(-11, 9)
-        return logits, other + 1, (second.cpu().numpy() + bias).clip(-11, 9)
+    def _scores(self, values, classes, appearance, labels, agreement):
+        """先估计区域类别和定位质量，再结合两次观察的分数、重叠程度与竞争框校准。"""
+        quality = self.quality(values, appearance, classes)
+        by_class = self.alternate(values, appearance, classes)
+        own = by_class.gather(1, (classes - 1)[:, None]).flatten()
+        x = values.cpu().numpy().astype(np.float64)
+        margin = x[:, 21]
+        linear = (x @ self.calibration[:-1] + self.calibration[-1]).clip(-18.42068, 18.42068)
+        base = (0.61 * linear + 0.63 * x[:, 0] + 0.16 * margin).clip(-11, 9)
+        first, second, overlap = agreement.astype(np.float64).T
+        peak = np.maximum(first, second).clip(0.005, 0.995)
+        # 与训练时的 21 维校准向量保持同序。末列对应各类别的常数项。
+        evidence = np.column_stack([
+            base, x[:, 0], x[:, 24], quality.cpu().numpy(), own.cpu().numpy(),
+            np.log(peak / (1 - peak)), (overlap - 0.49) * 0.83, x[:, 3].clip(-3, 3), margin.clip(-4, 4),
+            x[:, 5], x[:, 7], x[:, 8], x[:, 9] - 4.25, x[:, 10] + 3, x[:, 14], x[:, 18], x[:, 20],
+            (overlap > 0).astype(float) - 0.5, np.abs(first - second), x[:, 33] - x[:, 34], np.ones(len(x)),
+        ])
+        return (evidence * self.mix[labels - 1]).sum(1)
 
     def _adjust_boxes(self, boxes, scores, regions, classes, last, encoded):
         strength = self.strength[classes.cpu().numpy() - 1]
@@ -83,6 +75,66 @@ class ObjectHead(nn.Module):
         adjusted = boxes.copy()
         adjusted[rows] = refined.cpu().numpy()
         return adjusted
+
+
+def _view_proposals(output, mirror=False):
+    local = {key: value.cpu() for key, value in output.items()}
+    if mirror:
+        # DEIM 使用归一化中心和宽高，此处只需对称变换中心横坐标。
+        boxes = local["pred_boxes"].float().clone()
+        boxes[..., 0] = 1 - boxes[..., 0]
+        local["pred_boxes"] = boxes
+    return _proposals(local)
+
+
+def _pair_proposals(output, reverse):
+    """只融合相互最佳的同类框。相邻的两件物体不会共用同一个匹配框。"""
+    labels, scores, boxes, rivals = _view_proposals(output)
+    other, second, reflected, alternatives = _view_proposals(reverse, mirror=True)
+    start = np.maximum(boxes[:, None, :2], reflected[None, :, :2])
+    end = np.minimum(boxes[:, None, 2:], reflected[None, :, 2:])
+    overlap = (end - start).clip(min=0).prod(2)
+    area = (boxes[:, 2:] - boxes[:, :2]).prod(1)
+    other_area = (reflected[:, 2:] - reflected[:, :2]).prod(1)
+    ratio = overlap / (area[:, None] + other_area[None, :] - overlap).clip(min=1e-8)
+    ratio *= labels[:, None] == other
+    if ratio.size:
+        best = ratio.argmax(1)
+        mutual = np.arange(len(labels)) == ratio.argmax(0)[best]
+        first = np.flatnonzero(mutual & (ratio.max(1) >= 0.41))
+        partner = best[first]
+    else:
+        first = partner = np.empty(0, dtype=np.int64)
+    iou = ratio[first, partner]
+    single = np.ones(len(labels), dtype=bool)
+    extra = np.ones(len(other), dtype=bool)
+    single[first] = extra[partner] = False
+
+    # 同时看见时，位置更多地参考分数高的视图。只看见一次时保留候选，降低初始分数。
+    a, b = scores[first], second[partner]
+    fraction = (0.48 * b**1.55 / (0.52 * a**1.55 + 0.48 * b**1.55))[:, None]
+    paired = (0.52 * a + 0.48 * b) * (1 - 0.09 * (1 - iou))
+    score = np.concatenate([0.65 * scores[single], 0.65 * second[extra], paired])
+    classes = np.concatenate([labels[single], other[extra], labels[first]])
+    rect = np.vstack([
+        boxes[single], reflected[extra], (1 - fraction) * boxes[first] + fraction * reflected[partner],
+    ])
+    ambiguity = np.vstack([
+        rivals[single], alternatives[extra], (1 - fraction) * rivals[first] + fraction * alternatives[partner],
+    ])
+    bounded = score.clip(0.0001, 0.9999)
+    ambiguity[:, 1] = np.log(bounded / (1 - bounded)) - ambiguity[:, 0]
+    agreement = np.vstack([
+        np.column_stack([scores[single], np.zeros((single.sum(), 2))]),
+        np.column_stack([np.zeros(extra.sum()), second[extra], np.zeros(extra.sum())]),
+        np.column_stack([a, b, iou]),
+    ])
+    keep = np.flatnonzero(score >= 0.091)
+    keep = keep[np.argsort(-score[keep], kind="stable")]
+    keep = keep[batched_nms(
+        torch.from_numpy(rect[keep]), torch.from_numpy(score[keep]), torch.from_numpy(classes[keep]), 0.60,
+    ).numpy()]
+    return classes[keep], score[keep], rect[keep], ambiguity[keep], agreement[keep].astype(np.float32)
 
 
 def _proposals(output):

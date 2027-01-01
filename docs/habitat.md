@@ -1,7 +1,7 @@
 # Habitat 仿真
 
 Habitat-Sim 提供室内场景、RGB-D 图像和可行走区域。仿真和真机共用[搜索算法](algorithm.md)。
-两种任务都用 Hot62 R5 同时检测物体和判断场景。找物体在停靠后结束，找场景在确认看到目标并停止后结束。
+两种任务都用 Hot62 R6 同时检测物体和判断场景。找物体在停靠后结束，找场景在确认看到目标并停止后结束。
 
 ## 安装与场景
 
@@ -32,7 +32,7 @@ micromamba env update -n robot-nav-habitat -f deployment/habitat/environment.yml
 
 ### 搜索物体或场景
 
-另按[视觉推理环境](hermes.md#视觉推理环境)准备模型依赖和 `data/models/hot62_r5.pth`。移动和扫描共用视频窗口。等待新结果时仿真逐帧渲染，静态画面可能相同。
+另按[视觉推理环境](hermes.md#视觉推理环境)准备模型依赖和 `data/models/hot62_r6.pth`。移动和扫描共用视频窗口。等待新结果时仿真逐帧渲染，静态画面可能相同。
 下面的示例使用同级的 `robot-nav` 环境运行推理，其他位置请修改 `--object-python`。
 `--object-device` 默认 `cuda`，由推理进程单独使用。仿真回退到 CPU 渲染不会自动改变推理设备。
 

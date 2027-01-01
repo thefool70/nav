@@ -1,4 +1,4 @@
-"""用导航实际加载的 R5 处理单张图片。"""
+"""用导航实际加载的 R6 处理单张图片。"""
 
 import argparse
 import json
@@ -11,7 +11,7 @@ from .model import VisionModel
 
 
 def main():
-    parser = argparse.ArgumentParser(description="用 Hot62 R5 同时检测物体和场景")
+    parser = argparse.ArgumentParser(description="用 Hot62 R6 同时检测物体和场景")
     parser.add_argument("image", type=Path)
     parser.add_argument("--model-dir", type=Path, default=Path("data/models"))
     parser.add_argument("--device", default="cuda")

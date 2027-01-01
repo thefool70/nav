@@ -22,7 +22,7 @@ python deployment/hermes/sync_onboard.py --check
 python deployment/hermes/sync_onboard.py
 ```
 
-同步命令读取已提交的文件，只上传有变化的内容。开发机需有与源码匹配的 `data/models/hot62_r5.pth`。
+同步命令读取已提交的文件，只上传有变化的内容。开发机需有与源码匹配的 `data/models/hot62_r6.pth`。
 上次部署后从 Git 删除的源码会一并清理。随车源码若有独立修改，先核对提示的文件再处理。
 同步保留设备配置、虚拟环境和运行日志，不传输开发机的说明、评测资料或旧模型。同步不会启动导航。
 
@@ -148,7 +148,7 @@ SSH 断线时先确认底盘状态和远端进程，不能凭终端断开判断�
 python -m pip install torch==2.5.1 torchvision==0.20.1 'numpy>=1.24,<2' Pillow
 ```
 
-两种任务共用 `data/models/hot62_r5.pth`。这份文件包含物体检测、场景识别和校准参数，Git 不跟踪。在另一台机器上运行时，需同步更新源码和权重。
+两种任务共用 `data/models/hot62_r6.pth`。这份文件包含物体检测、场景识别和校准参数，Git 不跟踪。开发机从模型服务器项目的 `current/models/` 取得权重，随车端按[同步随车版本](#同步随车版本)一起更新源码和权重。
 
 若权重放在其他位置，用 `--vision-model-dir` 指定所在目录。正式启动先检查 SHA-256 和类别顺序，再预热模型。失败时会在创建设备前退出。只读预检跳过模型加载。
 `--object-device` 默认 `cuda`。视频取最新帧，`--detection-frequency-hz` 默认上限 10 Hz。
