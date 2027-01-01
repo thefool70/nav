@@ -8,6 +8,24 @@
 > `--startup-forward-m 0` 只跳过启动前移，仍会清图和执行后续搜索动作。
 > 现场应有人能立即急停。停止导航按 Ctrl+C 并等待收尾，关闭 Rerun 窗口不会停止底盘。
 
+## 同步随车版本
+
+在开发机仓库根目录，使用 Python 3.9 及以上版本、Git 和 OpenSSH。先让本地提交与 `origin/main` 一致，确保工作区干净。
+此命令用于已有部署清单和 `.venv` 的随车目录 `/home/hri/nav`。开发机需能用 SSH 别名 `slamtec-base` 免交互登录。
+需要换地址时可设置 `ROBOT_NAV_ONBOARD_HOST` 和 `ROBOT_NAV_ONBOARD_REPO`。
+
+```bash
+# 只读比较，版本或文件有差异时返回非零
+python deployment/hermes/sync_onboard.py --check
+
+# 停止导航后同步，成功时输出提交号、文件数和权重校验值
+python deployment/hermes/sync_onboard.py
+```
+
+同步命令读取已提交的文件，只上传有变化的内容。开发机需有与源码匹配的 `data/models/hot62_r5.pth`。
+上次部署后从 Git 删除的源码会一并清理。随车源码若有独立修改，先核对提示的文件再处理。
+同步保留设备配置、虚拟环境和运行日志，不传输开发机的说明、评测资料或旧模型。同步不会启动导航。
+
 ## 在随车笔记本运行导航
 
 ### 启动相机发布器

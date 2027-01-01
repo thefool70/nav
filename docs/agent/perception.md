@@ -15,7 +15,7 @@ JSONL 只保留结构化检测结果，原图、检测框和场景命中记录�
 ## 加载失败、推理卡住或类别错误
 
 - 推理解释器看 `object_python`。`pipeline/cli.py::_default_object_python` 先找当前环境同级和 `~/micromamba/envs/` 下的 `robot-nav`，再用当前解释器。推理环境核对 Python 3.11、PyTorch 2.5.1、torchvision 0.20.1、NumPy 和 Pillow。`object_device` 与仿真渲染设备独立。
-- `--vision-model-dir` 默认为 `data/models/`。`vision/model.py::_weights` 校验 `hot62_r5.pth` 的 SHA-256、版本、类别顺序、输入尺寸和两套逐类阈值。物体和场景权重在同一文件内。部署时从模型服务器项目目录的 `current/models/` 单独同步权重，与源码中的 `SHA256` 核对。
+- `--vision-model-dir` 默认为 `data/models/`。`vision/model.py::_weights` 校验 `hot62_r5.pth` 的 SHA-256、版本、类别顺序、输入尺寸和两套逐类阈值。物体和场景权重在同一文件内。开发机从模型服务器项目目录的 `current/models/` 获取权重，[随车同步](../hermes.md#同步随车版本)按提交中的文件名和 `SHA256` 核对两端。
 - `VisionModel.score_frame` 把 RGB 拉伸到 800×800。`vision/engine/deim/deim.py::DEIM.forward` 返回框、CLS、特征金字塔、编码特征和图块。每个送检帧只走一次整图主干。物体候选裁图复用同一主干的 DINO 权重，场景头直接复用整图特征。
 - 每个送检帧只调用一次 `VisionProcess.infer`，扫描读取已有预测。场景全图分支将 CLS 和三层空间均值组成的 1056 维向量与 1536 维图块统计拼接，再结合 5×5 布局特征。
 - `perception/models/vision_process.py` 管理子进程和通信管道。子进程重设 `PYTHONPATH` 并移除 `LD_PRELOAD`、`LD_LIBRARY_PATH`、`PYTHONHOME`。卡住时查 `vision_worker.py` 每 20 s 写入的栈，`object_timeout_s` 默认 120 s，涵盖传图和推理。

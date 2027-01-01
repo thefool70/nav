@@ -14,6 +14,7 @@
 
 | 目的 | 入口 |
 | --- | --- |
+| 从开发机更新随车版本 | [核对并同步 main 和视觉权重](docs/hermes.md#同步随车版本) |
 | 在随车笔记本检查连接 | [启动相机发布器和只读预检](docs/hermes.md#在随车笔记本运行导航) |
 | 在开发机连接真机 | [转发设备](docs/hermes.md#在开发机运行并转发设备) 或 [USB 直连](docs/hermes.md#开发机-usb-直连) |
 | 运行仿真 | [Habitat 环境与运行](docs/habitat.md) |
