@@ -1,7 +1,7 @@
 # Rerun 排错
 
-优先对照同一次运行的 JSONL、终端输出和磁盘 RRD。需要重跑、验证设备或模型时先遵守
-[仓库测试规则](../../AGENTS.md#测试)。Python 路径相对 `src/robot_nav/`，
+优先对照同一次运行的 JSONL、终端输出和磁盘 RRD。重跑或验证设备、模型前，先确认用户授权范围。
+本机有 `AGENTS.md` 时，同时遵守其中的测试规则。Python 路径相对 `src/robot_nav/`，
 未注明目录的文件位于 `recording/visualization/`。以下说明对应 Rerun 0.22.1。
 
 ## 没有界面、录制或部分画面

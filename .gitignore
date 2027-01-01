@@ -14,8 +14,9 @@ weights/
 # Local archived experiments and deliverables
 /archive/
 
-# Local agent instructions
+# Per-machine instructions and launch notes
 /AGENTS.md
+/启动命令指引.txt
 
 # Local reference materials
 /ZSON.zip
