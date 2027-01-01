@@ -201,7 +201,7 @@ def _add_navigation_arguments(
         help="关闭 Rerun 实时可视化及自动录制",
     )
     parser.add_argument("--rerun-viewer", choices=("web", "native", "record"),
-                        help="Rerun 输出：web 网页、native 桌面 App、record 仅录制 RRD")
+                        help="配合 --rerun 选择 web 网页、native 桌面 App 或 record 仅录制 RRD")
     parser.add_argument(
         "--rerun-save",
         type=Path,
@@ -209,7 +209,7 @@ def _add_navigation_arguments(
         help="Rerun 录制路径；默认在 data/run_logs/ 自动创建 RRD，不覆盖已有文件",
     )
     parser.add_argument("--rerun", dest="no_rerun", action="store_false", default=argparse.SUPPRESS,
-                        help="覆盖配置，开启可视化")
+                        help="开启 Rerun（默认关闭），未指定显示方式时使用网页")
     parser.add_argument(
         "--debug-frontier",
         action="store_true",

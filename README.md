@@ -45,11 +45,12 @@ Habitat 使用独立环境，见[仿真指南](docs/habitat.md)。
 | --- | --- | --- |
 | 1 | [configs/navigation.json](configs/navigation.json) | 任务、模型、日志 |
 | 2 | [hermes.json](configs/hermes.json) 或 [habitat.json](configs/habitat.json) | 当前平台的参数 |
-| 3 | 同目录可选的 `hermes.local.json` 或 `habitat.local.json` | 本机差异，沿用原分组，Git 忽略 |
+| 3 | 同目录可选的 `hermes.local.json` 或 `habitat.local.json` | 设备连接、标定、解释器、计算设备和文件路径，Git 忽略 |
 | 4 | 命令行完整选项 | 仅本次运行生效 |
 
 `--config` 指定公共文件，平台与本机文件从同一目录读取。配置里的相对路径以配置目录为基准，
-命令行里的相对路径以当前目录为基准。随车配置示例见 [hermes.onboard.example.json](configs/hermes.onboard.example.json)。
+命令行里的相对路径以当前目录为基准。导航策略、动作容差、检测阈值和 Rerun 模式统一在共享配置中维护，临时调整用命令行。
+默认只记录 JSONL，需要画面或录制时加 `--rerun`。随车配置见[示例](configs/hermes.onboard.example.json)，首次使用还需[设置相机外参](docs/hermes.md#相机安装外参)。
 
 算法与运行代码在 `src/robot_nav/`，环境和启动脚本在 `deployment/`。
 本机的模型、场景和记录放在 `data/`，默认日志目录为 `data/run_logs/`。

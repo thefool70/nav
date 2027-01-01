@@ -28,6 +28,11 @@ def validate_environment(args) -> None:
         # 正式导航先清图再开启相机，连接参数必须在创建设备前检查。
         if not args.base_only:
             validate_camera_subscription(args.camera_endpoint, args.camera_topic, args.camera_timeout_s)
+            if not _has_fixed_extrinsics(args):
+                raise ValueError(
+                    "远程相机缺少六项完整的安装外参。请核对 hermes.local.json，"
+                    "或连接已标定的发布器后运行 python deployment/hermes/fetch_camera_extrinsics.py"
+                )
     if args.preflight_only:
         return
     if args.camera_height_m is None and not Path(args.camera_calibration).is_file():
@@ -170,23 +175,21 @@ def _move_hermes_forward_on_start(chassis: HermesAdapter, distance_m: float) -> 
         print(f"启动前移未完成，动作已结束，从实际位置开始搜索：{exc}", flush=True)
 
 
-def _hermes_extrinsics_from_args(args: argparse.Namespace) -> CameraExtrinsics:
-    """启动时读取固定外参；六项配置齐全时不再读取旧标定文件。"""
-    if args.base_only:
-        return CameraExtrinsics()
-    complete = all(value is not None for value in (
+def _has_fixed_extrinsics(args: argparse.Namespace) -> bool:
+    return all(value is not None for value in (
         args.camera_height_m, args.camera_forward_m, args.camera_left_m,
         args.camera_yaw_deg, args.camera_pitch_down_deg, args.camera_roll_deg,
     ))
-    if args.camera_source == "remote" and not complete:
-        raise RuntimeError(
-            "远程相机需要固定外参：先运行 "
-            "python deployment/hermes/fetch_camera_extrinsics.py"
-        )
+
+
+def _hermes_extrinsics_from_args(args: argparse.Namespace) -> CameraExtrinsics:
+    """启动时读取固定外参。USB 直连时可用标定文件补齐缺项。"""
+    if args.base_only:
+        return CameraExtrinsics()
     calibration_path = Path(args.camera_calibration)
     calibrated = (
         load_camera_extrinsics(calibration_path)
-        if not complete and calibration_path.is_file()
+        if not _has_fixed_extrinsics(args) and calibration_path.is_file()
         else CameraExtrinsics()
     )
     return CameraExtrinsics(

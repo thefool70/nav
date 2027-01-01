@@ -29,7 +29,7 @@
     "action_progress_interval_s": 2.0,
     "action_stall_translation_m": 0.02,
     "action_stall_rotation_deg": 1.0,
-    "action_arrival_position_m": 0.3,
+    "action_arrival_position_m": 0.50,
     "action_arrival_hold_s": 0.001,
     "motion_frame_interval_s": 0.5,
     "blocked_pose_radius_m": 0.25,
@@ -44,7 +44,7 @@
       "camera_topic": "remote 订阅的消息主题，须与发布器一致。",
       "camera_timeout_s": "remote 等待新帧的最长时间（秒），不表示跨机器的帧龄上限。",
       "camera_serial": "local 模式的 RealSense 序列号；null 不指定。",
-      "camera_calibration": "local 模式的外参文件；以下六项固定外参齐全时不读取此文件。",
+      "camera_calibration": "USB 直连可从此文件读取外参。固定安装的六项实测值写入 hermes.local.json，齐全时优先使用。",
       "camera_height_m": "相机光心相对底盘参考平面的高度（米）。",
       "camera_forward_m": "相机光心相对底盘原点的前向偏移（米）。",
       "camera_left_m": "相机光心相对底盘原点的左向偏移（米）。",
@@ -58,11 +58,11 @@
     "camera_timeout_s": 3.0,
     "camera_serial": null,
     "camera_calibration": "../data/hermes_d435i/extrinsics.json",
-    "camera_height_m": 0.347,
-    "camera_forward_m": 0.24906509814078862,
-    "camera_left_m": 0.04723814939280101,
-    "camera_yaw_deg": 0.1292526659108721,
-    "camera_pitch_down_deg": 0.5936488256256967,
-    "camera_roll_deg": -1.4298267383913303
+    "camera_height_m": null,
+    "camera_forward_m": null,
+    "camera_left_m": null,
+    "camera_yaw_deg": null,
+    "camera_pitch_down_deg": null,
+    "camera_roll_deg": null
   }
 }

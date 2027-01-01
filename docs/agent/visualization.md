@@ -6,8 +6,8 @@
 
 ## 没有界面、录制或部分画面
 
-先查 JSONL 的 `run_start.configuration`。`configs/navigation.json` 默认开启 Web，
-随车配置可能覆盖。`pipeline/launch.py::_build_visualization` 读取最终参数。
+先查 JSONL 的 `run_start.configuration`。普通启动默认关闭 Rerun，`--rerun` 单独使用时打开 Web。
+随车脚本显式指定模式，`pipeline/launch.py::_build_visualization` 读取最终参数。
 
 | 现象 | 先看哪里 | 判断依据 |
 |---|---|---|
@@ -35,7 +35,7 @@ Habitat 示例 `apartment_1.glb` 缺少 `.scn` 或 `info_semantic.json` 的警�
   读取显示变量，检查 `DISPLAY / WAYLAND_DISPLAY` 与 Wayland 套接字，以项目 `.venv/bin`
   补充 `PATH`。不要复用旧的 `XAUTHORITY`。`rr.spawn` 用随车端 9878，窗口在随车屏幕。
   关闭窗口不会停止导航。
-- **录制完未自动回放**。只有 `--record` 管理下载，直接指定 `--rerun-viewer record` 只录制。
+- **录制完未自动回放**。只有 `--record` 管理下载，直接指定 `--rerun --rerun-viewer record` 只录制。
   脚本排斥 `--no-rerun`、`--preflight-only`、`--rerun-save`、`--run-log`。
   启动前先查本机 `ROBOT_NAV_RERUN_BIN`、`PATH`、项目 `.venv/bin/rerun`、
   `~/micromamba/envs/robot-nav/bin/rerun`，找不到可执行文件时不会启动远端导航。

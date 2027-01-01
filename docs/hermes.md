@@ -72,7 +72,7 @@ python -m robot_nav hermes --search-mode scene --target "洗手间" \
 
 ## 查看结果
 
-正式导航默认在 `data/run_logs/` 保存 JSONL 决策、动作与计时日志。随车配置默认关闭 Rerun。
+正式导航默认在 `data/run_logs/` 保存 JSONL 决策、动作与计时日志。普通启动时 Rerun 默认关闭。
 要查看可视化，在导航命令末尾追加以下选项之一。
 
 | 选项 | 结果 |
@@ -117,9 +117,9 @@ SSH 断线时先确认底盘状态和远端进程，不能凭终端断开判断�
 | 开发机，USB 直连 | `local` | 本机 D435i | 本机可访问的底盘地址 |
 
 `remote` 表示订阅发布器，同一台笔记本上的 IPC 也选它。仓库默认 `local`。
-首次部署到随车端可从[随车示例](../configs/hermes.onboard.example.json)创建 `configs/hermes.local.json`。
-已有本机文件时只合并差异。升级要保留 `.venv/`、`data/` 和 `configs/*.local.json`。
-对照[公共配置](../configs/navigation.json)检查本机 `perception` 的键，清理已移除的选项。未知字段会在预检前报错。
+首次部署到随车端可从[随车示例](../configs/hermes.onboard.example.json)创建 `configs/hermes.local.json`，再按下文写入这台机器的六项安装外参。
+已有本机文件时保留标定，只合并设备差异。用旧配置升级时，移除本机的 `hermes.action_arrival_position_m`、`logging.no_rerun` 和 `logging.rerun_viewer`。
+这些值由共享配置和启动命令控制。本机文件中出现共享策略参数时，启动会提示具体字段。
 
 ### 视觉推理环境
 
@@ -138,10 +138,11 @@ python -m pip install torch==2.5.1 torchvision==0.20.1 'numpy>=1.24,<2' Pillow
 
 ### 相机安装外参
 
-先核对相机的前、左、高偏移和三个安装角。仓库有这套安装的默认值，更换安装位置后须重新测量或标定。
+固定安装的六项外参由运行导航的机器保存在 `configs/hermes.local.json` 的 `camera` 分组中。
+共享配置中这六项均为 `null`。同一台机器人从多台机器运行时，各端使用同一套实测值。安装位置变化后须重新测量或标定。
 
 - `remote` 必须配齐六项。发布器已有正确标定时，先连通相机，在导航端项目根目录执行 `python deployment/hermes/fetch_camera_extrinsics.py`。它读取一包同步数据，更新 `configs/hermes.local.json` 的六项外参。它不会自行标定相机。
-- `local` 优先用配置中已填写的值。六项齐全时不会再读外参文件。若要使用 `--camera-calibration` 指定的文件，把希望从文件读取的对应配置项设为 `null`。
+- `local` 优先用配置中已填写的值。六项齐全时不会再读外参文件。若要使用 `--camera-calibration` 指定的文件，把本机配置中希望从文件读取的对应项设为 `null`。
 
 ## 在开发机运行并转发设备
 
@@ -183,7 +184,7 @@ USB 直连运行时保留 `deployment/hermes/run.sh` 前缀。恢复 Windows 使
 - 取得本次移动的首条有效路径后，沿这条路线向前检查 0.8 m、左右各 0.36 m。起步掉头时也以路径为准。原始激光在出发时的自由区发现成组新障碍就请求停车。同一位置从停稳后连续受阻 3 秒，且出发时实测空闲，才据此建墙。
 - 受约束动作始终按实时剩余路径检查未知长度，累计超过 2.0 m 就取消并在未知区入口建墙。可用 `--max-unknown-path-m` 调整上限。两种墙都沿首次出发快照中的实测自由格延伸。详见[人工墙与恢复规则](algorithm.md#hermes-人工墙)。
 - 单纯停滞不建墙。停滞和确认障碍消失共用一次重发机会。复核超时或无法确认停止时中止导航。
-- 稳定到位后可交接下一动作，此时固件可能仍显示运行中。无下一动作或退出时需取消残留任务并确认结束。
+- 平移已产生有效位移、距目标不超过 0.50 m 且位姿稳定时，可提前交接下一动作。是否下发平移仍按 0.03 m 判断。交接后固件可能仍显示运行中，无下一动作或退出时需取消残留任务并确认结束。
 
 ## 底盘操作面板
 

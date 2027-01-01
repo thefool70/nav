@@ -48,10 +48,10 @@ deployment/habitat/run.sh python -m robot_nav habitat \
 
 ## 查看结果
 
-默认使用 Web 模式，在浏览器打开 [Rerun Web Viewer](http://127.0.0.1:9090/?url=ws://127.0.0.1:9877)。
+默认只写 JSONL。需要实时画面时，在导航命令末尾加 `--rerun --rerun-viewer web`，在浏览器打开 [Rerun Web Viewer](http://127.0.0.1:9090/?url=ws://127.0.0.1:9877)。
 在 World 查看地图、前沿和轨迹，在 Hot62 detections 查看检测结果。在 Debug → Perception 查看窗口结果和场景命中图。
 
-- `data/run_logs/habitat-*.jsonl` 保存决策和执行反馈，`rerun-*.rrd` 保存回放。可用 `--run-log`、`--rerun-save` 分别指定路径，RRD 需要新文件。
+- `data/run_logs/habitat-*.jsonl` 保存决策和执行反馈，开启 Rerun 后 `rerun-*.rrd` 保存回放。可用 `--run-log`、`--rerun-save` 分别指定路径，RRD 需要新文件。
 - `--rerun --rerun-viewer record` 只录制，`--no-rerun` 关闭显示和 RRD，仍保存 JSONL。按 Ctrl+C 停止，等待程序收尾后用 Rerun 0.22.1 回放。
 
 ## 仿真限制

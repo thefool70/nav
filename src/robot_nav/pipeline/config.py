@@ -30,6 +30,14 @@ FIELDS = {
     ),
     "logging": "no_rerun rerun_viewer rerun_save run_log",
 }
+# 本机文件仅描述设备、环境和文件位置。决策、运动和可视化模式由共享配置或当次命令指定。
+LOCAL_FIELDS = {
+    "hermes": {"base_url"},
+    "camera": set(FIELDS["camera"].split()),
+    "habitat": {"scene", "gpu_device_id"},
+    "perception": {"object_python", "object_device", "vision_model_dir"},
+    "logging": {"rerun_save", "run_log"},
+}
 NULLABLE = {
     "target", "scene", "camera_serial", "camera_height_m", "camera_forward_m",
     "camera_left_m", "camera_yaw_deg", "camera_pitch_down_deg", "camera_roll_deg",
@@ -80,7 +88,7 @@ def apply_config(parser, values, directory):
 
 
 def _read_groups(path, groups, *, partial=False):
-    """公共与平台文件必须完整。本机文件只需给出要覆盖的字段。"""
+    """公共与平台文件必须完整。本机文件只允许设备相关的覆盖项。"""
     try:
         data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
     except ValueError as exc:
@@ -100,6 +108,11 @@ def _read_groups(path, groups, *, partial=False):
         missing = set() if partial else expected - fields
         if unknown or missing:
             raise ValueError(f"{path} 分组 {group} 字段错误：未知 {sorted(unknown)}，缺少 {sorted(missing)}")
+        if partial:
+            shared = fields - LOCAL_FIELDS.get(group, set())
+            if shared:
+                names = ", ".join(f"{group}.{key}" for key in sorted(shared))
+                raise ValueError(f"请从 {path} 移除 {names}，改用共享配置或本次命令行参数")
     return data
 
 

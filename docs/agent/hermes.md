@@ -25,7 +25,7 @@
 ## 配置不生效或两台机器行为不同
 
 1. 查 `pipeline/cli.py::parse_arguments` 解析出的 `--config` 路径。`pipeline/config.py::load_config` 从同一目录加载公共文件、`hermes.json` 和可选的 `hermes.local.json`。按组内字段覆盖，最后应用显式 CLI 选项。
-2. 公共分组为 `navigation / perception / logging`，平台分组为 `hermes / camera`。只有本机文件允许部分字段。拼写错误、重复键、未知分组或类型错误都会中止加载。文件路径相对配置目录解析，裸解释器名保留给 PATH。
+2. 公共分组为 `navigation / perception / logging`，平台分组为 `hermes / camera`。仅本机文件允许部分字段，范围见 `pipeline/config.py::LOCAL_FIELDS`。文件路径相对配置目录解析，裸解释器名保留给 PATH。
 3. 随车配置与[示例](../../configs/hermes.onboard.example.json)核对下表，另有六项固定外参。移植旧单文件配置时逐项比较合并结果，忽略 `_comments`，保留数字、布尔和 null 的类型。不要用示例覆盖现有标定。
 
 | 参数 | 仓库默认 | 随车设置 |
@@ -33,11 +33,8 @@
 | `camera.camera_source` | `local` | `remote` |
 | `camera.camera_endpoint` | `ipc:///tmp/robot-nav-camera.sock` | `ipc:///tmp/rgbd_pose.ipc` |
 | `perception.object_python` | `null`，由 CLI 选取 | `/home/hri/nav/.venv/bin/python` |
-| `hermes.action_arrival_position_m` | 0.30 | 0.50 |
-| `logging.no_rerun` | `false` | `true` |
-| `logging.rerun_viewer` | `web` | `native` |
 
-正式运行看 JSONL 的 `run_start.configuration.config_files` 和最终值。预检跳过导航日志，需结合调用命令和上述文件核对。`--enable-motion` 只能从命令行给出。
+本机配置不能覆盖到位容差、检测阈值或 Rerun 模式。正式运行看 JSONL 的 `run_start.configuration.config_files` 和最终值。预检跳过导航日志，需结合调用命令和上述文件核对。`--enable-motion` 只能从命令行给出。
 
 ## 预检能证明什么
 
@@ -99,7 +96,7 @@ cd /home/hri/data_publisher
 - `T_map_base` 提取 x、y、yaw 作为该帧位姿。`timestamp_ns` 转 Unix 秒。发布器 `frame_id` 是帧号，地图坐标系为 `slamtec_map`。USB 直连另读 REST 位姿，不采用远程插值链路。
 - `remote/camera_client.py` 的接收线程只保留最新完整包。重复或倒序时间戳不刷新活性，持续无新采集时刻会报错。`RCVHWM` 启用逐包回调时为 32，其他情况为 1。`camera_timeout_s` 默认 3 秒，覆盖首次等待、动作后等新包和断流。`after_s` 用本机单调接收时刻筛选，不能证明曝光发生在动作结束后。不要把跨机 Unix 时钟与本机单调时间相减。
 - `deployment/hermes/fetch_camera_extrinsics.py` 才使用 `T_map_camera`，要求 `T_map_camera_frame=color_optical`，用完整矩阵求 `inverse(T_map_base) @ T_map_camera`。脚本读合并后的端点和主题，把六项外参写到公共配置同目录的 `hermes.local.json`。自定义目录用相同的 `--config`。运行中不会重新计算安装外参。
-- `platforms/setup.py::_hermes_extrinsics_from_args` 中六项为 `camera_{forward,left,height}_m` 和 `camera_{yaw,pitch_down,roll}_deg`。合并后六项齐全就跳过标定文件。远程缺项报错。USB 缺项才读存在的 `camera_calibration`，显式非空字段覆盖文件值。若无文件且只给高度，未提供的分量取零，不能据此认定已完成标定。
+- 六项为 `camera_{forward,left,height}_m` 和 `camera_{yaw,pitch_down,roll}_deg`。共享值为 `null`。远程相机在 `platforms/setup.py::validate_environment` 检查合并后的六项，缺项时在加载模型和创建设备前报错。仅底盘预检跳过此检查。USB 缺项才读取存在的 `camera_calibration`，显式非空字段覆盖文件值。若无文件且只给高度，未提供的分量取零，不能据此认定已完成标定。
 
 ## 统一地图与路径约束
 
@@ -174,7 +171,7 @@ cd /home/hri/data_publisher
 - 正式运行创建 HermesAdapter 时，`_reset_mapping` 先读激光，若有当前 Action 则取消并等其终态，再调用 `clear_maps_and_start_mapping` 清空底盘全部地图、启用建图并回读模式。之后才创建本地相机或 IPC 订阅器。外部发布器有独立生命周期。
 - `platforms/setup.py::_move_hermes_forward_on_start` 在 `run_navigation` 前直接发命令，默认 1 m。下发前等首张激光快照，有相机时依赖首帧发布视场。捕获 `MotionStalledError` 或 `RecoverableMotionError` 后从实际位置继续，其余错误终止。
 - `motion_executor.py::_check_stable_arrival` 仅对 `status=1` 生效。MoveTo 要先观测到有效平移，位置误差进入到位容差。RotateTo 要进入角度容差，默认 5°。稳定锚点后平移 <2 cm 且转角 <1°，保持 `action_arrival_hold_s`（默认 0.001 s，至少再轮询一次）才能提前交接。
-- `position_tolerance_m` 默认 0.03 m，决定是否下发平移。`action_arrival_position_m` 是提前交接的位置容差。`_check_translation_result` 还会核对实际净平移是否达到 `action_stall_translation_m`，`target_error` 作为日志输出。不能从 MoveTo 成功或交接推断位置误差为零。
+- `position_tolerance_m` 默认 0.03 m，决定是否下发平移。`action_arrival_position_m` 是提前交接的位置容差，共享默认值为 0.50 m。`_check_translation_result` 还会核对实际净平移是否达到 `action_stall_translation_m`，`target_error` 作为日志输出。不能从 MoveTo 成功或交接推断位置误差为零。
 - `action_stall_timeout_s` 默认 1 s，只控制转向无进展。取消成功后若复读角误差已在容差内，可按转向完成处理。`action_poll_interval_s` 默认 0.2 s，`motion_frame_interval_s` 默认 0.5 s。实际检测还受相机和 REST 延迟影响。
 - `rest_client.py::wait_for_action` 在 `status=4` 先判断终态，正常完成要求 `result=0`。取消等待用 `require_success=False`。提前交接的 `action_pending` 由下一任务替换，或由 `stop()`、`close()` 收尾。交接后平移复核失败也先取消。创建请求失败没有 ID 时只能尝试取消当前任务，原异常仍终止运行。
 
